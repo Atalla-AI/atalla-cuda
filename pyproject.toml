@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atalla-cuda"
+version = "0.1.0.dev0"
+description = "Python bindings for the optional Atalla CUDA kernels (native library built separately)"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.13,<3.14"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/atalla_cuda"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["python"]

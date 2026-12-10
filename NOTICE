@@ -1,0 +1,5 @@
+atalla-cuda
+Copyright 2026 The Atalla authors
+
+Builds against the NVIDIA CUDA Toolkit, which is not redistributed in this
+repository and is subject to NVIDIA's licence terms.

@@ -1,0 +1,25 @@
+# Compile-only (no GPU on the runner). Started deliberately: manually, or by
+# pushing a branch named build/sm120*. The artifact stays UNVALIDATED.
+name: build-sm120
+on:
+  workflow_dispatch:
+  push: {branches: ["build/sm120*"]}
+permissions: {contents: read}
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: nvidia/cuda:13.4.1-devel-ubuntu24.04
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends git cmake python3 ca-certificates
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: scripts/build_sm120.sh
+      - run: python3 scripts/package_artifact.py build-sm120/libatalla_cuda.so
+      - run: python3 scripts/verify_artifact.py dist/atalla_cuda-0.1.0-sm120-linux-x86_64.tar.gz
+      - run: cat dist/*.evidence.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atalla-cuda-sm120-unvalidated
+          path: dist/
+          retention-days: 30
