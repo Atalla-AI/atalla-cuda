@@ -9,6 +9,6 @@ if cuobjdump --list-elf "$lib" | grep -o 'sm_[0-9a-z]*' | grep -qv '^sm_120$'; t
   echo "unexpected architectures in $lib" >&2; exit 1
 fi
 echo "== needed";           readelf -d "$lib" | grep -E 'NEEDED|RPATH|RUNPATH' || true
-echo "== highest glibc";    readelf -V "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
-echo "== highest glibcxx";  readelf -V "$lib" | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1
+echo "== highest glibc";    { readelf -V "$lib" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1; } || true
+echo "== highest glibcxx";  { readelf -V "$lib" | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1; } || true
 echo "== exported symbols"; nm -D --defined-only "$lib" | grep ' atalla_' || true
