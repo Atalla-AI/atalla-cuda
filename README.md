@@ -56,6 +56,15 @@ process), checks exact count equality and "equal rows have equal fingerprints", 
 explicit synchronization, memory and the library hash. It measures; it does not declare the library valid.
 The roles `native` and `cudf` have **not** been run on a GPU yet.
 
+### Same binary for build, smoke and correctness
+
+The 2026-12-12 molab archive built one library (notebook 06) and tested a different one (notebook 07), so the
+`sm_120` result stays **experimental**. To close that gap, run notebooks 06 and 07 of `atalla-notebooks` in one
+session without rebuilding in between, then run its notebook 19 on both evidence files: it reports `SAME_BINARY` only
+when the recorded library SHA-256 values *and* source commits are equal. A matching hash proves identical bytes, not a
+reproducible or signed build; nothing here is a release until that evidence exists. Native CUDA is optional for the
+Atalla alpha; the RAPIDS worker does not use this library.
+
 ## Portability
 
 The required glibc is whatever the build host's toolchain pulls in; every
