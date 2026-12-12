@@ -1,6 +1,7 @@
 """ctypes bindings. Importing this module loads no library and touches no GPU."""
 
 import ctypes
+import hashlib
 import os
 from pathlib import Path
 
@@ -24,27 +25,65 @@ class AtallaCudaError(RuntimeError):
     pass
 
 
-_library = None
+# One handle per resolved library path. A long-lived process (a notebook kernel, a test session)
+# may be pointed at a rebuilt library; the first one loaded must never be reused silently.
+_handles: dict[str, tuple[tuple, str, ctypes.CDLL]] = {}
+_active: str | None = None
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _stat_key(path: Path) -> tuple:
+    status = path.stat()
+    return (status.st_ino, status.st_size, status.st_mtime_ns)
 
 
 def _load():
-    global _library
-    if _library is None:
-        path = os.environ.get("ATALLA_CUDA_LIBRARY") or str(Path(__file__).with_name("libatalla_cuda.so"))
-        if not Path(path).is_file():
-            raise AtallaCudaError(
-                f"native library not found at {path}; build it and set ATALLA_CUDA_LIBRARY")
-        library = ctypes.CDLL(path)
-        if library.atalla_abi_version() != ABI_VERSION:
-            raise AtallaCudaError("native library ABI does not match these bindings")
-        library.atalla_last_error.restype = ctypes.c_char_p
-        library.atalla_row_fingerprint.argtypes = [
-            ctypes.POINTER(Column), ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p]
-        library.atalla_numeric_quality_scan.argtypes = [
-            ctypes.POINTER(Column), ctypes.c_double, ctypes.c_double,
-            ctypes.POINTER(Summary), ctypes.c_void_p]
-        _library = library
-    return _library
+    """Return the library named by ATALLA_CUDA_LIBRARY (read on every call, not once)."""
+    global _active
+    configured = os.environ.get("ATALLA_CUDA_LIBRARY") or str(Path(__file__).with_name("libatalla_cuda.so"))
+    path = Path(configured)
+    if not path.is_file():
+        raise AtallaCudaError(
+            f"native library not found at {path}; build it and set ATALLA_CUDA_LIBRARY")
+    resolved = path.resolve()
+    key, known = _stat_key(resolved), _handles.get(str(resolved))
+    if known is not None:
+        if known[0] != key:
+            if _sha256(resolved) != known[1]:
+                raise AtallaCudaError(
+                    f"{resolved.name} changed on disk after it was loaded; the old code stays mapped in "
+                    "this process. Restart the process, or build to a new path.")
+            _handles[str(resolved)] = (key, known[1], known[2])
+        _active = str(resolved)
+        return known[2]
+    library = ctypes.CDLL(str(resolved))
+    if library.atalla_abi_version() != ABI_VERSION:
+        raise AtallaCudaError(
+            f"native library ABI {library.atalla_abi_version()} does not match these bindings ({ABI_VERSION})")
+    library.atalla_last_error.restype = ctypes.c_char_p
+    library.atalla_row_fingerprint.argtypes = [
+        ctypes.POINTER(Column), ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p]
+    library.atalla_numeric_quality_scan.argtypes = [
+        ctypes.POINTER(Column), ctypes.c_double, ctypes.c_double,
+        ctypes.POINTER(Summary), ctypes.c_void_p]
+    _handles[str(resolved)] = (key, _sha256(resolved), library)
+    _active = str(resolved)
+    return library
+
+
+def library_info() -> dict:
+    """Which binary is in use: file name, SHA-256 and ABI. For evidence; loads the library if needed."""
+    _load()
+    _, digest, _ = _handles[_active]
+    return {"file": Path(_active).name, "sha256": digest, "abi_version": ABI_VERSION,
+            "bindings_version": __version__}
 
 
 def column_from_interface(array, validity=None, offset: int = 0, length: int | None = None) -> Column:

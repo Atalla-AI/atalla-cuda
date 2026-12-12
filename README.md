@@ -38,6 +38,24 @@ On a CC 12.0 GPU with CuPy:
     export ATALLA_CUDA_LIBRARY=$PWD/build-sm120/libatalla_cuda.so
     ATALLA_GPU_TESTS=1 python3 -m pytest
 
+## Which binary is this? (library identity)
+
+`ATALLA_CUDA_LIBRARY` is read on every load, one handle is kept per resolved path, and a file that
+changes on disk after it was loaded is refused (the old code would stay mapped). Earlier versions cached
+the first library for the life of the process, so a rebuilt library could silently be ignored.
+`atalla_cuda.library_info()` returns the file name, SHA-256 and ABI of the binary actually in use; quote it
+with any test or benchmark result. Never overwrite a loaded library: build to a new path.
+
+## Validating on a GPU (founder-run, opt-in)
+
+    ATALLA_GPU_VALIDATION=1 ATALLA_CUDA_LIBRARY=$PWD/build-sm120/libatalla_cuda.so \
+        python3 benchmarks/molab_validate_native.py --out native-validation
+
+It runs CPU, native and cuDF roles in separate interpreters (RAPIDS and the native library never share a
+process), checks exact count equality and "equal rows have equal fingerprints", and records p50/p95 with
+explicit synchronization, memory and the library hash. It measures; it does not declare the library valid.
+The roles `native` and `cudf` have **not** been run on a GPU yet.
+
 ## Portability
 
 The required glibc is whatever the build host's toolchain pulls in; every
