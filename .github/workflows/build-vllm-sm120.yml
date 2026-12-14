@@ -1,0 +1,61 @@
+# Atalla-owned vLLM build for SM120, compile only. Started deliberately (workflow_dispatch); never on push or schedule.
+# Free tier only: this repository is public, so the standard GitHub-hosted runner is not billed. One job, one runner, bounded timeout.
+# The runner has no GPU: the wheel stays INFERENCE_NOT_RUN. Nothing here is GPU or inference evidence, and the wheel is not published by this workflow.
+# The vLLM source is the exact commit below (tag v0.25.1); a different ref is refused so the build is attributable.
+name: build-vllm-sm120
+on:
+  workflow_dispatch:
+    inputs:
+      max-jobs: {description: "Parallel compile jobs (the runner has about 4 vCPU and 16 GB RAM).", required: false, default: "3"}
+permissions: {contents: read}
+concurrency: {group: build-vllm-sm120, cancel-in-progress: false}
+env:
+  VLLM_COMMIT: 752a3a504485790a2e8491cacbb35c137339ad34   # vllm-project/vllm v0.25.1
+  TORCH_VERSION: "2.11.0"
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    container:
+      image: nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:0eee3094c71518ad31d011a594ae6ed6de72959ee07e318cb31cffe71690e90c
+    steps:
+      - name: Runner facts (recorded, not assumed)
+        run: |
+          { echo "nproc=$(nproc)"; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
+          [[ "${{ github.event.repository.private }}" == "false" ]] || { echo "refusing: a private repository would be billed"; exit 3; }
+      - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build python3 python3-pip python3-dev python3-venv ca-certificates ccache binutils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {repository: vllm-project/vllm, ref: 752a3a504485790a2e8491cacbb35c137339ad34, path: vllm-src, persist-credentials: false}
+      - name: Verify the source is the pinned commit
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/vllm-src"
+          [[ "$(git -C vllm-src rev-parse HEAD)" == "$VLLM_COMMIT" ]] || { echo "unexpected vLLM commit"; exit 2; }
+      - name: Build environment (an isolated build venv on the runner; not the molab environment)
+        run: |
+          python3 -m venv /opt/build-env
+          /opt/build-env/bin/pip install --quiet "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cu130
+          /opt/build-env/bin/pip install --quiet -r vllm-src/requirements/build.txt
+          /opt/build-env/bin/python -c "import torch;print(torch.__version__, torch.version.cuda)" | tee torch-facts.txt
+      - name: Compile for SM120 only
+        env: {MAX_JOBS: "${{ inputs.max-jobs }}", TORCH_CUDA_ARCH_LIST: "12.0", VLLM_TARGET_DEVICE: cuda, CCACHE_DIR: /tmp/ccache}
+        working-directory: vllm-src
+        run: |
+          [[ "$MAX_JOBS" =~ ^[1-4]$ ]] || { echo "max-jobs must be 1..4"; exit 2; }
+          /opt/build-env/bin/pip wheel --no-deps --no-build-isolation -w ../dist .
+      - name: Inspect and hash (CPU-only checks; no GPU on this runner)
+        run: |
+          cd dist && sha256sum *.whl | tee ../wheel.sha256 && ls -l *.whl | tee ../wheel.size
+          /opt/build-env/bin/python ../scripts/inspect_wheel_archs.py ./*.whl | tee ../wheel-archs.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atalla-vllm-sm120-compile-only-INFERENCE_NOT_RUN
+          path: |
+            dist/*.whl
+            wheel.sha256
+            wheel.size
+            wheel-archs.json
+            runner-facts.txt
+            torch-facts.txt
+          retention-days: 7
