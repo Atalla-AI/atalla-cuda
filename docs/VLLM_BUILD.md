@@ -12,3 +12,13 @@ Status: **compile-only workflow; `INFERENCE_NOT_RUN`**. Nothing here is GPU or i
   RAPIDS stack conflicts with the `numba` pin. Serving therefore belongs on a separate GPU host with its own environment, never inside the molab notebook.
 - Gates before any label above `INFERENCE_NOT_RUN`: the wheel installs in an isolated serving environment on an SM120 host, serves the pinned model through the Atalla transport, and
   the record passes `atalla-actions` evidence admission (`VLLM_SM120_VALIDATED` needs engine `vllm`, an SM120 device, the Atalla serving path and passed checks).
+
+## Run 49426073820 (2026-12-15): the runner was lost, not a compile error
+The first complete attempt (3 parallel jobs, the container's default Python) ran 56 minutes in "Compile for SM120 only" and ended with
+"The hosted runner lost communication with the server" (resource starvation). No build log and no artifact survived, so **nothing about this
+build is evidence**: no wheel, no interpreter or ABI record, no architecture inspection. The status stays `INFERENCE_NOT_RUN` / no artifact.
+
+Changes for the next attempt: Python 3.13 is provisioned explicitly (deadsnakes) and recorded; default `max-jobs` is 2 with `NVCC_THREADS=1`;
+a memory watchdog stops the build while the runner is alive when available memory drops below 700 MiB, so the log is uploaded; the
+artifact upload runs even on failure. If the build still cannot fit the free runner within its limits, the correct conclusion is
+`BLOCKED_RESOURCE` (an authorized larger or separate build host is then required), not a retry loop.

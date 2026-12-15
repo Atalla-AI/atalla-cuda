@@ -6,7 +6,7 @@ name: build-vllm-sm120
 on:
   workflow_dispatch:
     inputs:
-      max-jobs: {description: "Parallel compile jobs (the runner has about 4 vCPU and 16 GB RAM).", required: false, default: "3"}
+      max-jobs: {description: "Parallel compile jobs (the runner has about 4 vCPU and 16 GB RAM).", required: false, default: "2"}
 permissions: {contents: read}
 concurrency: {group: build-vllm-sm120, cancel-in-progress: false}
 env:
@@ -24,7 +24,7 @@ jobs:
         run: |
           { echo "nproc=$(nproc)"; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
           [[ "${{ github.event.repository.private }}" == "false" ]] || { echo "refusing: a private repository would be billed"; exit 3; }
-      - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build python3 python3-pip python3-dev python3-venv ca-certificates ccache binutils rustc cargo curl
+      - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates ccache binutils rustc cargo curl software-properties-common gnupg && add-apt-repository -y ppa:deadsnakes/ppa && apt-get update && apt-get install -y --no-install-recommends python3.13 python3.13-dev python3.13-venv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,7 +35,7 @@ jobs:
           [[ "$(git -C vllm-src rev-parse HEAD)" == "$VLLM_COMMIT" ]] || { echo "unexpected vLLM commit"; exit 2; }
       - name: Build environment (an isolated build venv on the runner; not the molab environment)
         run: |
-          python3 -m venv /opt/build-env
+          python3.13 -m venv /opt/build-env
           /opt/build-env/bin/pip install --quiet "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cu130
           /opt/build-env/bin/pip install --quiet "cmake>=3.26.1" ninja "packaging>=24.2" "setuptools>=77.0.3,<81.0.0" "setuptools-scm>=8.0" "setuptools-rust>=1.9.0" wheel jinja2   # the [build-system] requires of the pinned commit (torch is already installed)
           /opt/build-env/bin/python -c "import torch;print(torch.__version__, torch.version.cuda)" | tee torch-facts.txt
@@ -43,13 +43,23 @@ jobs:
         env: {MAX_JOBS: "${{ inputs.max-jobs }}", TORCH_CUDA_ARCH_LIST: "12.0", VLLM_TARGET_DEVICE: cuda, CCACHE_DIR: /tmp/ccache}
         working-directory: vllm-src
         run: |
+          set -o pipefail
           [[ "$MAX_JOBS" =~ ^[1-4]$ ]] || { echo "max-jobs must be 1..4"; exit 2; }
-          /opt/build-env/bin/pip wheel --no-deps --no-build-isolation -w ../dist .
+          # A memory watchdog: the first attempt (3 jobs) died with "runner lost communication" and no log. Kill the build while the runner is still alive so the log survives.
+          ( while sleep 10; do a=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo); echo "$(date -u +%T) MemAvailableMiB=$a" >> ../mem-watch.log; if [ "$a" -lt 700 ]; then echo "LOW MEMORY ($a MiB): stopping the build" | tee -a ../mem-watch.log; pkill -f "pip wheel" ; pkill nvcc; pkill ninja; break; fi; done ) &
+          export NVCC_THREADS=1
+          timeout 330m /opt/build-env/bin/pip wheel --no-deps --no-build-isolation -v -w ../dist . 2>&1 | tee ../build.log | tail -n 400
+      - name: Interpreter and wheel tags (recorded)
+        if: success()
+        run: |
+          /opt/build-env/bin/python -c "import sys,sysconfig;print(sys.version);print(sysconfig.get_config_var('SOABI'))" | tee interpreter.txt
+          ls dist | tee wheel-name.txt
       - name: Inspect and hash (CPU-only checks; no GPU on this runner)
         run: |
           cd dist && sha256sum *.whl | tee ../wheel.sha256 && ls -l *.whl | tee ../wheel.size
           /opt/build-env/bin/python ../scripts/inspect_wheel_archs.py ./*.whl | tee ../wheel-archs.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: atalla-vllm-sm120-compile-only-INFERENCE_NOT_RUN
           path: |
@@ -59,4 +69,9 @@ jobs:
             wheel-archs.json
             runner-facts.txt
             torch-facts.txt
+            interpreter.txt
+            wheel-name.txt
+            mem-watch.log
+            build.log
           retention-days: 7
+          if-no-files-found: warn
