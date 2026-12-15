@@ -1,7 +1,7 @@
 {
  "schema": "atalla.vllm_build_recipe/1",
  "recipe_id": "atalla-vllm-sm120",
- "recipe_revision": 3,
+ "recipe_revision": 4,
  "status": "RECIPE_ONLY_NOT_DISPATCHED",
  "note": "Compile recipe for an isolated build host (GitHub-hosted CI). Never executed on a founder machine or inside molab. A wheel from this recipe is INFERENCE_NOT_RUN until a separately authorized GPU host runs it.",
  "source": {
@@ -19,11 +19,11 @@
  "patches": [
   {
    "file": "patches/0001-atalla-optional-externals.patch",
-   "sha256": "336a6d91d31fdd0525d8e03e52da109d3a92a882af21124f61d42e011ef38edc",
+   "sha256": "82dc8f0e62c8595ad79c5cdb5adf775390a46a2ce54d7cd296127019ec58e4ec",
    "targets": [
     "CMakeLists.txt"
    ],
-   "purpose": "Add option ATALLA_SM120_SKIP_EXTERNALS; skips DeepGEMM, FMHA-SM100, FlashMLA and vllm-flash-attn (their kernels carry no SM120 SASS: run 49435320048). QuTLASS (SM120 SASS) is kept. PTX forward-compat entries in vLLM's own Marlin/MoE kernel lists are NOT removed.",
+   "purpose": "Add option ATALLA_SM120_SKIP_EXTERNALS: skips DeepGEMM, FMHA-SM100 and FlashMLA (no SM120 path). vllm-flash-attn is KEPT (revision 4): vLLM's model code imports vllm.vllm_flash_attn unconditionally and its __init__ raises without _vllm_fa2_C/_vllm_fa3_C (run 49649289502: 'Model architectures [Qwen2ForCausalLM] failed to be inspected'). QuTLASS (SM120 SASS) is kept. PTX forward-compat entries in vLLM's own Marlin/MoE kernel lists are NOT removed.",
    "verification": "git apply --check against the pinned file (CPU test); build effect UNVERIFIED until a build runs"
   },
   {
@@ -38,11 +38,11 @@
   },
   {
    "file": "patches/0003-atalla-skip-external-targets.patch",
-   "sha256": "34115bb28a9e554650e8e553e6a3f48ac06f30973105307d3251d69a8069b1ae",
+   "sha256": "9713633f06b04074d92c290d845baf23fac809610bfbc73f2933c93a7d0ef9e9",
    "targets": [
     "setup.py"
    ],
-   "purpose": "setup.py asked cmake to build _vllm_fa2_C, _vllm_fa3_C, _vllm_fa4_cutedsl_C, _flashmla*_C, _deep_gemm_C and fmha_sm100 although patch 0001 removes them from the CMake graph (run 49645597619: 'ninja: error: unknown target _vllm_fa2_C'). With ATALLA_SM120_SKIP_EXTERNALS=1 they are not registered; _qutlass_C stays.",
+   "purpose": "setup.py registers _flashmla*_C, _deep_gemm_C and fmha_sm100 only when ATALLA_SM120_SKIP_EXTERNALS is not 1 (run 49645597619: 'ninja: error: unknown target'). FA2/FA3/FA4-CuTe targets and _qutlass_C stay registered (revision 4).",
    "verification": "git apply --check against the pinned setup.py; build effect UNVERIFIED until a build runs"
   }
  ],
