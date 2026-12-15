@@ -52,7 +52,7 @@ def test_real_recipe_is_valid_and_its_patch_hash_matches():
     recipe = b.load_recipe(REAL / "recipe.json")
     for p in recipe["patches"]:
         assert b.sha256_file(REAL / p["file"]) == p["sha256"]
-    assert recipe["closure"]["verdict"] == "BLOCKED_DEPENDENCY"
+    assert recipe["closure"]["verdict"] == "RESOLVES_DRY_RUN_UNVERIFIED"
     assert recipe["expected_wheel"]["version"] == recipe["build"]["env"]["VLLM_VERSION_OVERRIDE"]
     assert recipe["build"]["env"]["TORCH_CUDA_ARCH_LIST"] == "12.0" and recipe["toolchain"]["python_abi"] == "cp313"
     assert recipe["source"]["preconditions"]["CMakeLists.txt"] == "867b64c328f6d4901f6b28596594351efdda1484cc36ae4b5711a9575d6012f6"
