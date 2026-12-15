@@ -121,3 +121,25 @@ def test_cli_strict_exit_codes_and_deterministic_json(tmp_path):
     p2 = make(q, {"vllm/m.abi3.so": wheelfix.elf(sass=[80, 120])})
     assert audit.main([str(p2), "--strict", "--require-sm120-only", "--out", str(q / "o.json")]) == 1
     assert json.loads((q / "o.json").read_text())["architecture"]["verdict"] == "MULTI_ARCH"
+
+
+CUOBJ_OK = """== so-extract/vllm/_C.abi3.so
+  ELF file    1: _C.abi3.1.sm_120.cubin
+  ELF file    2: _C.abi3.2.sm_120.cubin
+  PTX file    1: _C.abi3.1.sm_80.ptx
+  PTX file    2: _C.abi3.2.sm_90.ptx
+== so-extract/vllm/spinloop.abi3.so
+"""
+
+
+def test_cuobjdump_sass_only_120_with_older_ptx_is_not_multi_arch():
+    r = audit.parse_cuobjdump(CUOBJ_OK)
+    assert r["verdict"] == "SM120_SASS_ONLY_WITH_PTX" and r["sass"] == [120] and r["ptx"] == [80, 90]
+    assert r["objects"]["so-extract/vllm/spinloop.abi3.so"] == {"sass": [], "ptx": []}
+
+
+def test_cuobjdump_pure_sm120_and_multi_arch_sass_and_empty():
+    assert audit.parse_cuobjdump("== a.so\n  ELF file    1: a.1.sm_120.cubin\n")["verdict"] == "SM120_ONLY"
+    assert audit.parse_cuobjdump("== a.so\n  ELF file    1: a.1.sm_120.cubin\n  ELF file    2: a.2.sm_90.cubin\n")["verdict"] == "MULTI_ARCH_SASS"
+    assert audit.parse_cuobjdump("")["verdict"] == "UNKNOWN"
+    assert audit.parse_cuobjdump("== a.so\n  PTX file    1: a.1.sm_80.ptx\n")["verdict"] == "UNKNOWN"
