@@ -64,7 +64,7 @@ jobs:
           /opt/build-env/bin/python scripts/inspect_wheel_archs.py build-out/dist/*.whl | tee wheel-archs.json
           # authoritative architecture evidence by NVIDIA's tool (the header parser is not authoritative); complete listing, no truncation
           mkdir -p so-extract && unzip -q -o build-out/dist/*.whl '*.so' -d so-extract
-          find so-extract -name '*.so' | sort | while read f; do echo "== ${f}"; cuobjdump --list-elf "$f" 2>&1 | sed 's/^/  /'; cuobjdump --list-ptx "$f" 2>&1 | sed 's/^/  /'; done > cuobjdump-archs.txt
+          find so-extract -name '*.so' | sort | while read -r f; do echo "== ${f}"; { cuobjdump --list-elf "$f" 2>&1 || true; } | sed 's/^/  /'; { cuobjdump --list-ptx "$f" 2>&1 || true; } | sed 's/^/  /'; done > cuobjdump-archs.txt
           VERSION=$(/opt/build-env/bin/python -c "import json;print(json.load(open('recipes/vllm-sm120/recipe.json'))['expected_wheel']['version'])")
           /opt/build-env/bin/python scripts/audit_vllm_wheel.py build-out/dist/*.whl --expect-name vllm --expect-version "$VERSION" --expect-python-tag cp313 --cuobjdump cuobjdump-archs.txt --out wheel-audit.json
           python3 -c "import json;r=json.load(open('wheel-audit.json'));print(r['verdict'],r['architecture_cuobjdump']['verdict'],r['architecture_cuobjdump']['sass'],r['architecture_cuobjdump']['ptx'],r['findings'])"
