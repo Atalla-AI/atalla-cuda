@@ -1,7 +1,7 @@
 {
  "schema": "atalla.vllm_build_recipe/1",
  "recipe_id": "atalla-vllm-sm120",
- "recipe_revision": 2,
+ "recipe_revision": 3,
  "status": "RECIPE_ONLY_NOT_DISPATCHED",
  "note": "Compile recipe for an isolated build host (GitHub-hosted CI). Never executed on a founder machine or inside molab. A wheel from this recipe is INFERENCE_NOT_RUN until a separately authorized GPU host runs it.",
  "source": {
@@ -12,7 +12,8 @@
   "preconditions": {
    "CMakeLists.txt": "867b64c328f6d4901f6b28596594351efdda1484cc36ae4b5711a9575d6012f6",
    "requirements/common.txt": "ef5490222caa41c6841e194e93ce970e3045efca07a8a6da4a0e41ebf340c2ec",
-   "requirements/cuda.txt": "d49e2cf1c4a7cacd7afef7b7019af336ad260cf28379b778209446053ecbb449"
+   "requirements/cuda.txt": "d49e2cf1c4a7cacd7afef7b7019af336ad260cf28379b778209446053ecbb449",
+   "setup.py": "731a9e7d0dc7de94f45150fd211bbfdab9043f9c5c96ed896d9d955c6661db4d"
   }
  },
  "patches": [
@@ -34,6 +35,15 @@
    ],
    "purpose": "Runtime dependency closure for the protected molab baseline. Ranges instead of exact pins for numba (>=0.65.0), apache-tvm-ffi (>=0.1.9), nvidia-cutlass-dsl[cu13] (>=4.4.2); setuptools upper bound removed (never imported by vllm); torchaudio, torchcodec, PyNvVideoCodec, flashinfer-python/-cubin, tilelang, nvtx, tokenspeed-mla, humming-kernels dropped (flashinfer 0.6.13 needs nvidia-cutlass-dsl>=4.5.0: a genuine conflict with the baseline). Every dropped package is imported lazily or behind a guard (static import-closure analysis, 1966 modules).",
    "verification": "git apply --check on the pinned files; pip --dry-run of the resulting requirements against the recorded molab snapshot: 0 baseline packages changed, 47 added. UNVERIFIED on a built wheel and on the GPU: lazy features (n-gram speculative decoding with numba 0.68.0, CuTe kernels with cutlass-dsl 4.4.2) must be exercised through VllmEngine."
+  },
+  {
+   "file": "patches/0003-atalla-skip-external-targets.patch",
+   "sha256": "34115bb28a9e554650e8e553e6a3f48ac06f30973105307d3251d69a8069b1ae",
+   "targets": [
+    "setup.py"
+   ],
+   "purpose": "setup.py asked cmake to build _vllm_fa2_C, _vllm_fa3_C, _vllm_fa4_cutedsl_C, _flashmla*_C, _deep_gemm_C and fmha_sm100 although patch 0001 removes them from the CMake graph (run 49645597619: 'ninja: error: unknown target _vllm_fa2_C'). With ATALLA_SM120_SKIP_EXTERNALS=1 they are not registered; _qutlass_C stays.",
+   "verification": "git apply --check against the pinned setup.py; build effect UNVERIFIED until a build runs"
   }
  ],
  "toolchain": {
@@ -71,7 +81,8 @@
    "TORCH_CUDA_ARCH_LIST": "12.0",
    "VLLM_TARGET_DEVICE": "cuda",
    "CMAKE_ARGS": "-DATALLA_SM120_SKIP_EXTERNALS=ON",
-   "NVCC_THREADS": "1"
+   "NVCC_THREADS": "1",
+   "ATALLA_SM120_SKIP_EXTERNALS": "1"
   },
   "max_jobs_default": 2,
   "max_jobs_allowed": [
