@@ -22,3 +22,11 @@ Changes for the next attempt: Python 3.13 is provisioned explicitly (deadsnakes)
 a memory watchdog stops the build while the runner is alive when available memory drops below 700 MiB, so the log is uploaded; the
 artifact upload runs even on failure. If the build still cannot fit the free runner within its limits, the correct conclusion is
 `BLOCKED_RESOURCE` (an authorized larger or separate build host is then required), not a retry loop.
+
+## Run 49435320048 (2026-12-15): compiled, not installable in molab
+Result: wheel `vllm-0.1.dev1+g752a3a504-cp313-cp313-linux_x86_64.whl`, sha256 `85faf4de42215be98d5224f55ab858b50c4e48765c276512059c72b5085821c3`,
+Python 3.13.18, 115 minutes. Findings: (1) version metadata is `0.1.dev1+...` because the checkout has no tag; the recipe now sets
+`SETUPTOOLS_SCM_PRETEND_VERSION=0.25.1` (takes effect on the next build). (2) `TORCH_CUDA_ARCH_LIST=12.0` did not make the wheel SM120-only: ELF 75/80/89/90/120
+and PTX 75/80/89/90 are present, so vLLM's own CMake adds architectures for some kernels; an Atalla-owned patch or flag is still to be written.
+(3) Its 75 requirements conflict with the protected molab baseline exactly like the PyPI wheel (numba, setuptools, apache-tvm-ffi, nvidia-cutlass-dsl), so
+the status is `BLOCKED_DEPENDENCY`: it must not be installed into molab, even with `--no-deps`. Running it needs a separately authorized GPU host with its own environment.
