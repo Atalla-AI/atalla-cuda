@@ -1,13 +1,11 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 48c0270..3b752cf 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1392,12 +1392,19 @@ if(VLLM_GPU_LANG STREQUAL "CUDA" OR VLLM_GPU_LANG STREQUAL "HIP")
+@@ -1392,10 +1392,15 @@
  endif()
  
  # For CUDA we also build and ship some external projects.
-+# Atalla patch 0001: ATALLA_SM120_SKIP_EXTERNALS=ON skips the externals whose kernels
-+# target other architectures (DeepGEMM/FMHA-SM100/FlashMLA/vllm-flash-attn); QuTLASS is kept.
++# Atalla patch 0001: ATALLA_SM120_SKIP_EXTERNALS=ON skips DeepGEMM, FMHA-SM100 and FlashMLA (Hopper / datacenter-Blackwell kernels with no SM120 path).
++# QuTLASS (SM120 SASS) and vllm-flash-attn are kept: vLLM's model code imports vllm.vllm_flash_attn unconditionally (run 49649289502: Qwen2 could not be inspected without it).
 +option(ATALLA_SM120_SKIP_EXTERNALS "Atalla: skip non-SM120 external kernel projects" OFF)
  if (VLLM_GPU_LANG STREQUAL "CUDA")
 -    include(cmake/external_projects/deepgemm.cmake)
@@ -21,8 +19,3 @@ index 48c0270..3b752cf 100644
      include(cmake/external_projects/qutlass.cmake)
  
      # vllm-flash-attn should be last as it overwrites some CMake functions
--    include(cmake/external_projects/vllm_flash_attn.cmake)
-+    if (NOT ATALLA_SM120_SKIP_EXTERNALS)
-+        include(cmake/external_projects/vllm_flash_attn.cmake)
-+    endif()
- endif ()
