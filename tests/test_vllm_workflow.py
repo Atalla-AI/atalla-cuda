@@ -49,3 +49,15 @@ def test_inspector_ignores_non_elf_and_reports_no_archs():
     finally:
         path.unlink()
     assert result["elf_archs"] == [] and result["ptx_archs"] == [] and len(result["files"]) == 1
+
+
+def test_workflow_is_driven_by_the_recipe_and_agrees_with_it():
+    import json
+    recipe = json.loads((ROOT / "recipes/vllm-sm120/recipe.json").read_text())
+    assert f"VLLM_COMMIT: {recipe['source']['commit']}" in TEXT
+    assert f'TORCH_CUDA_ARCH_LIST: "{recipe["build"]["env"]["TORCH_CUDA_ARCH_LIST"]}"' in TEXT
+    assert recipe["toolchain"]["cuda_image"].split("@")[1] in TEXT and f'TORCH_VERSION: "{recipe["toolchain"]["torch"]}"' in TEXT
+    assert "scripts/build_vllm_sm120.py build" in TEXT and "--approve-host github-hosted-ci" in TEXT
+    assert "pip wheel" not in TEXT          # the compile command lives only in the recipe
+    assert "scripts/audit_vllm_wheel.py" in TEXT and "cuobjdump --list-elf" in TEXT and "SETUPTOOLS_SCM_PRETEND_VERSION" not in TEXT
+    assert "INFERENCE_NOT_RUN" in TEXT

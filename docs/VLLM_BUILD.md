@@ -30,3 +30,16 @@ Python 3.13.18, 115 minutes. Findings: (1) version metadata is `0.1.dev1+...` be
 and PTX 75/80/89/90 are present, so vLLM's own CMake adds architectures for some kernels; an Atalla-owned patch or flag is still to be written.
 (3) Its 75 requirements conflict with the protected molab baseline exactly like the PyPI wheel (numba, setuptools, apache-tvm-ffi, nvidia-cutlass-dsl), so
 the status is `BLOCKED_DEPENDENCY`: it must not be installed into molab, even with `--no-deps`. Running it needs a separately authorized GPU host with its own environment.
+
+## Recipe, patch series and tools (2026-12-16)
+Everything the next build needs is versioned in `recipes/vllm-sm120/`: `recipe.json` (source commit, patch hashes, CUDA image digest, torch, build command, environment, expected wheel identity, closure verdict) and `patches/`.
+`scripts/build_vllm_sm120.py plan|build` validates the recipe, the pinned commit and each patch precondition, then runs the recorded command under a timeout and a cgroup-aware memory watchdog (process-group kill, log hash, build record).
+`build` is refused unless `GITHUB_ACTIONS=true` and `ATALLA_APPROVED_BUILD_HOST=github-hosted-ci` agree; it never runs on a founder machine or in molab.
+`scripts/audit_vllm_wheel.py` reads a wheel as bytes (ZIP safety, RECORD, one dist-info, tags, ELF NEEDED/RPATH/glibc/libstdc++ floors, fatbin architectures, optional baseline dependency conflicts). `scripts/qualify_native_sm120.py` compares builds from independent hosts and evaluates the release gates.
+
+**Why a patch is needed.** At the pinned commit `CMakeLists.txt` includes DeepGEMM, FMHA-SM100, FlashMLA and vllm-flash-attn unconditionally; there is no supported switch. Patch 0001 adds `ATALLA_SM120_SKIP_EXTERNALS` (default OFF, so the file is unchanged unless the recipe sets it). It applies cleanly to the pinned file (CPU-tested against the recorded SHA-256 precondition).
+**Version.** The recipe sets `VLLM_VERSION_OVERRIDE=0.25.1+atalla.sm120.1`; the override also bypasses upstream's automatic `+cuNNN` suffix logic. The distribution name stays `vllm` (a rename would break every `Requires-Dist: vllm`); an installer must refuse when another `vllm` distribution exists.
+
+**Static audit of run 49435320048 by the new tool** (wheel sha256 `85faf4de…21c3`, evidence `evidence/2026-12-16/vllm-run-49435320048-audit/`): verdict FINDINGS (version metadata `0.1.dev1+g752a3a504`), architecture `MULTI_ARCH`; the glibc floor is 2.38; 98 `Requires-Dist` lines in total (75 unconditional).
+Open question, not resolved by patch 0001: the header parser reports SASS 80/89/90 inside `_C_stable_libtorch` and SASS 80 inside `_moe_C_stable_libtorch`, although only `12.0` was requested; vLLM's per-kernel lists and loose-intersection rules are the suspected cause, and the parser reports FA3 as arch 75, which is implausible for a Hopper library.
+The header parser is therefore not authoritative: the workflow now records `cuobjdump --list-elf --list-ptx` per extension. No `SM120_ONLY` claim is made until that output and the audit agree. The recipe has **not** been dispatched: the runtime closure is `BLOCKED_DEPENDENCY` for molab, so a new compile would not make the wheel installable there.

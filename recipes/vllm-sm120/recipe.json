@@ -1,0 +1,71 @@
+{
+ "schema": "atalla.vllm_build_recipe/1",
+ "recipe_id": "atalla-vllm-sm120",
+ "recipe_revision": 1,
+ "status": "RECIPE_ONLY_NOT_DISPATCHED",
+ "note": "Compile recipe for an isolated build host (GitHub-hosted CI). Never executed on a founder machine or inside molab. A wheel from this recipe is INFERENCE_NOT_RUN until a separately authorized GPU host runs it.",
+ "source": {
+  "repository": "https://github.com/vllm-project/vllm",
+  "tag": "v0.25.1",
+  "commit": "752a3a504485790a2e8491cacbb35c137339ad34",
+  "license": "Apache-2.0",
+  "preconditions": {
+   "CMakeLists.txt": "867b64c328f6d4901f6b28596594351efdda1484cc36ae4b5711a9575d6012f6"
+  }
+ },
+ "patches": [
+  {
+   "file": "patches/0001-atalla-optional-externals.patch",
+   "sha256": "336a6d91d31fdd0525d8e03e52da109d3a92a882af21124f61d42e011ef38edc",
+   "targets": ["CMakeLists.txt"],
+   "purpose": "Add option ATALLA_SM120_SKIP_EXTERNALS; skips DeepGEMM, FMHA-SM100, FlashMLA and vllm-flash-attn (their kernels carry no SM120 SASS: run 49435320048). QuTLASS (SM120 SASS) is kept. PTX forward-compat entries in vLLM's own Marlin/MoE kernel lists are NOT removed.",
+   "verification": "git apply --check against the pinned file (CPU test); build effect UNVERIFIED until a build runs"
+  }
+ ],
+ "toolchain": {
+  "python": "3.13",
+  "python_abi": "cp313",
+  "cuda_image": "nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:0eee3094c71518ad31d011a594ae6ed6de72959ee07e318cb31cffe71690e90c",
+  "torch": "2.11.0",
+  "torch_index": "https://download.pytorch.org/whl/cu130",
+  "build_requires": ["cmake>=3.26.1", "ninja", "packaging>=24.2", "setuptools>=77.0.3,<81.0.0", "setuptools-scm>=8.0", "setuptools-rust>=1.9.0", "wheel", "jinja2"]
+ },
+ "build": {
+  "argv": ["{python}", "-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "-v", "-w", "{dist}", "."],
+  "env": {
+   "VLLM_VERSION_OVERRIDE": "0.25.1+atalla.sm120.1",
+   "TORCH_CUDA_ARCH_LIST": "12.0",
+   "VLLM_TARGET_DEVICE": "cuda",
+   "CMAKE_ARGS": "-DATALLA_SM120_SKIP_EXTERNALS=ON",
+   "NVCC_THREADS": "1"
+  },
+  "max_jobs_default": 2,
+  "max_jobs_allowed": [1, 2, 3, 4],
+  "timeout_minutes": 330,
+  "min_mem_available_mib": 700,
+  "no_deps_scope": "build-only; the runtime dependency closure is judged separately and is BLOCKED_DEPENDENCY for the molab baseline"
+ },
+ "expected_wheel": {
+  "distribution": "vllm",
+  "version": "0.25.1+atalla.sm120.1",
+  "python_tag": "cp313",
+  "platform_tag": "linux_x86_64",
+  "note": "The distribution name stays vllm: a renamed distribution would break every Requires-Dist: vllm. Ownership collisions are refused at install time (exactly one dist-info, and no installed vllm)."
+ },
+ "closure": {
+  "profile": "inference-vllm-sm120",
+  "verdict": "BLOCKED_DEPENDENCY",
+  "conflicts_with_molab_baseline": [
+   {"requirement": "numba==0.65.0", "baseline": "0.68.0"},
+   {"requirement": "setuptools<81", "baseline": "81.0.0"},
+   {"requirement": "apache-tvm-ffi==0.1.9", "baseline": "0.1.14.post1"},
+   {"requirement": "nvidia-cutlass-dsl[cu13]==4.5.2", "baseline": "4.4.2"}
+  ],
+  "action": "Run only in a separately authorized GPU host with its own environment. Never install into molab, with or without --no-deps."
+ },
+ "cross_checks_required_on_build_host": [
+  "cuobjdump --list-elf --list-ptx on every extension (the header parser is not authoritative)",
+  "scripts/audit_vllm_wheel.py --strict --expect-version <expected_wheel.version> --expect-python-tag cp313",
+  "second independent build host and scripts/qualify_native_sm120.py for any reproducibility claim"
+ ]
+}
