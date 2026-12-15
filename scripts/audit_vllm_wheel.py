@@ -297,6 +297,35 @@ def baseline_conflicts(report: dict, baseline: dict[str, str]) -> list[dict]:
     return out
 
 
+def parse_cuobjdump(text: str) -> dict:
+    """Authoritative per-object architectures from ``cuobjdump --list-elf --list-ptx`` output (sections start with ``== <path>``).
+
+    Verdict: ``SM120_ONLY`` (SASS 120, no PTX), ``SM120_SASS_ONLY_WITH_PTX`` (SASS 120 only; PTX for other architectures is source text that
+    compiles to nothing on its own and carries no old-architecture binary) or ``MULTI_ARCH_SASS`` (a binary for another architecture exists)."""
+    import re as _re
+
+    objects: dict[str, dict] = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("== "):
+            current = line[3:].strip()
+            objects[current] = {"sass": set(), "ptx": set()}
+        elif current:
+            m = _re.search(r"(ELF|PTX) file\s+\d+:\s+\S*\.sm_(\d+)[a-z]?\.(?:cubin|ptx)", line)
+            if m:
+                objects[current]["sass" if m.group(1) == "ELF" else "ptx"].add(int(m.group(2)))
+    sass = set().union(*(o["sass"] for o in objects.values())) if objects else set()
+    ptx = set().union(*(o["ptx"] for o in objects.values())) if objects else set()
+    if not objects or not sass:
+        verdict = "UNKNOWN"
+    elif sass != {120}:
+        verdict = "MULTI_ARCH_SASS"
+    else:
+        verdict = "SM120_SASS_ONLY_WITH_PTX" if ptx - {120} else "SM120_ONLY"
+    return {"verdict": verdict, "sass": sorted(sass), "ptx": sorted(ptx),
+            "objects": {k: {"sass": sorted(v["sass"]), "ptx": sorted(v["ptx"])} for k, v in sorted(objects.items())}}
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("wheel")
@@ -304,7 +333,8 @@ def main(argv=None) -> int:
     parser.add_argument("--expect-version")
     parser.add_argument("--expect-python-tag", default=None, help="for example cp313")
     parser.add_argument("--baseline", help="JSON {distribution: version} of the protected environment; adds a dependency-conflict section")
-    parser.add_argument("--require-sm120-only", action="store_true")
+    parser.add_argument("--require-sm120-only", action="store_true", help="require SM120_ONLY, or with --cuobjdump also SM120_SASS_ONLY_WITH_PTX")
+    parser.add_argument("--cuobjdump", help="cuobjdump --list-elf --list-ptx output of every extension: the authoritative architecture evidence")
     parser.add_argument("--strict", action="store_true", help="exit 1 on any finding or unmet requirement")
     parser.add_argument("--out")
     args = parser.parse_args(argv)
@@ -315,9 +345,19 @@ def main(argv=None) -> int:
         report["dependency_conflicts"] = conflicts
         report["dependency_verdict"] = "BLOCKED_DEPENDENCY" if conflicts else "ACCEPT"
         failed = failed or bool(conflicts)
-    if args.require_sm120_only and report.get("architecture", {}).get("verdict") != "SM120_ONLY":
-        failed = True
-        report["findings"].append(f"NOT_SM120_ONLY: {report.get('architecture', {}).get('verdict')}")
+    if args.cuobjdump:
+        report["architecture_cuobjdump"] = parse_cuobjdump(pathlib.Path(args.cuobjdump).read_text())
+        report["architecture"]["header_parser_note"] = "the header parser is superseded by architecture_cuobjdump when present"
+    if args.require_sm120_only:
+        if args.cuobjdump:
+            verdict = report["architecture_cuobjdump"]["verdict"]
+            ok = verdict in ("SM120_ONLY", "SM120_SASS_ONLY_WITH_PTX")
+        else:
+            verdict = report.get("architecture", {}).get("verdict")
+            ok = verdict == "SM120_ONLY"
+        if not ok:
+            failed = True
+            report["findings"].append(f"NOT_SM120_ONLY: {verdict}")
     text = json.dumps(report, indent=1, sort_keys=True) + "\n"
     if args.out:
         pathlib.Path(args.out).write_text(text)

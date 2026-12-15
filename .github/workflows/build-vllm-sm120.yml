@@ -24,7 +24,11 @@ jobs:
         run: |
           { echo "nproc=$(nproc)"; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
           [[ "${{ github.event.repository.private }}" == "false" ]] || { echo "refusing: a private repository would be billed"; exit 3; }
-      - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates ccache binutils unzip rustc cargo curl software-properties-common gnupg && add-apt-repository -y ppa:deadsnakes/ppa && apt-get update && apt-get install -y --no-install-recommends python3.13 python3.13-dev python3.13-venv
+      - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates ccache binutils unzip rustup curl software-properties-common gnupg && add-apt-repository -y ppa:deadsnakes/ppa && apt-get update && apt-get install -y --no-install-recommends python3.13 python3.13-dev python3.13-venv
+      - name: Rust toolchain pinned by vLLM (rust-toolchain.toml: 1.95; the distribution cargo is too old for resolver 3)
+        run: |
+          rustup toolchain install 1.95 --profile minimal && rustup default 1.95
+          rustc --version | tee rust-facts.txt && cargo --version | tee -a rust-facts.txt
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,12 +62,17 @@ jobs:
         run: |
           cd build-out/dist && sha256sum *.whl | tee ../../wheel.sha256 && ls -l *.whl | tee ../../wheel.size && cd ../..
           /opt/build-env/bin/python scripts/inspect_wheel_archs.py build-out/dist/*.whl | tee wheel-archs.json
-          VERSION=$(/opt/build-env/bin/python -c "import json;print(json.load(open('recipes/vllm-sm120/recipe.json'))['expected_wheel']['version'])")
-          /opt/build-env/bin/python scripts/audit_vllm_wheel.py build-out/dist/*.whl --expect-name vllm --expect-version "$VERSION" --expect-python-tag cp313 --out wheel-audit.json
-          python3 -c "import json;r=json.load(open('wheel-audit.json'));print(r['verdict'],r['architecture']['verdict'],r['findings'])"
-          # authoritative architecture cross-check by NVIDIA's tool (the header parser above is not authoritative)
+          # authoritative architecture evidence by NVIDIA's tool (the header parser is not authoritative); complete listing, no truncation
           mkdir -p so-extract && unzip -q -o build-out/dist/*.whl '*.so' -d so-extract
-          find so-extract -name '*.so' | sort | while read f; do echo "== $f"; cuobjdump --list-elf "$f" 2>&1 | sed 's/^/  /' | head -40; cuobjdump --list-ptx "$f" 2>&1 | sed 's/^/  /' | head -40; done | tee cuobjdump-archs.txt
+          find so-extract -name '*.so' | sort | while read f; do echo "== ${f}"; cuobjdump --list-elf "$f" 2>&1 | sed 's/^/  /'; cuobjdump --list-ptx "$f" 2>&1 | sed 's/^/  /'; done > cuobjdump-archs.txt
+          VERSION=$(/opt/build-env/bin/python -c "import json;print(json.load(open('recipes/vllm-sm120/recipe.json'))['expected_wheel']['version'])")
+          /opt/build-env/bin/python scripts/audit_vllm_wheel.py build-out/dist/*.whl --expect-name vllm --expect-version "$VERSION" --expect-python-tag cp313 --cuobjdump cuobjdump-archs.txt --out wheel-audit.json
+          python3 -c "import json;r=json.load(open('wheel-audit.json'));print(r['verdict'],r['architecture_cuobjdump']['verdict'],r['architecture_cuobjdump']['sass'],r['architecture_cuobjdump']['ptx'],r['findings'])"
+          unzip -l build-out/dist/*.whl | grep -E "_rust_tool_parser|cumem_allocator|fs_io_C|spinloop|_C_stable_libtorch|_moe_C_stable_libtorch" | tee native-modules.txt
+          # the six native modules the Atalla SDK requires must all be present (a missing one is a failed build, not a note)
+          for m in _C_stable_libtorch _moe_C_stable_libtorch _rust_tool_parser cumem_allocator fs_io_C spinloop; do
+            unzip -l build-out/dist/*.whl | grep -q "vllm/${m}.*\.so" || { echo "MISSING NATIVE MODULE: ${m}"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -82,6 +91,8 @@ jobs:
             torch-facts.txt
             interpreter.txt
             wheel-name.txt
+            native-modules.txt
+            rust-facts.txt
             build-out/build.log
           retention-days: 7
           if-no-files-found: warn
