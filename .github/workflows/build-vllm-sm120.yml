@@ -40,7 +40,7 @@ jobs:
           /opt/build-env/bin/pip install --quiet "cmake>=3.26.1" ninja "packaging>=24.2" "setuptools>=77.0.3,<81.0.0" "setuptools-scm>=8.0" "setuptools-rust>=1.9.0" wheel jinja2   # the [build-system] requires of the pinned commit (torch is already installed)
           /opt/build-env/bin/python -c "import torch;print(torch.__version__, torch.version.cuda)" | tee torch-facts.txt
       - name: Compile for SM120 only
-        env: {MAX_JOBS: "${{ inputs.max-jobs }}", TORCH_CUDA_ARCH_LIST: "12.0", VLLM_TARGET_DEVICE: cuda, CCACHE_DIR: /tmp/ccache}
+        env: {SETUPTOOLS_SCM_PRETEND_VERSION: "0.25.1", MAX_JOBS: "${{ inputs.max-jobs }}", TORCH_CUDA_ARCH_LIST: "12.0", VLLM_TARGET_DEVICE: cuda, CCACHE_DIR: /tmp/ccache}
         working-directory: vllm-src
         run: |
           set -o pipefail
