@@ -25,7 +25,7 @@ jobs:
           { echo "nproc=$(nproc)"; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
           [[ "${{ github.event.repository.private }}" == "false" ]] || { echo "refusing: a private repository would be billed"; exit 3; }
       - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates ccache binutils unzip rustup curl software-properties-common gnupg && add-apt-repository -y ppa:deadsnakes/ppa && apt-get update && apt-get install -y --no-install-recommends python3.13 python3.13-dev python3.13-venv
-      - name: Rust toolchain pinned by vLLM (rust-toolchain.toml: 1.95; the distribution cargo is too old for resolver 3)
+      - name: "Rust toolchain pinned by vLLM (rust-toolchain.toml says 1.95; the distribution cargo is too old for resolver 3)"
         run: |
           rustup toolchain install 1.95 --profile minimal && rustup default 1.95
           rustc --version | tee rust-facts.txt && cargo --version | tee -a rust-facts.txt
