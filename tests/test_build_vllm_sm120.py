@@ -42,6 +42,7 @@ def fake(tmp_path):
     (rec / "patches/0001.patch").write_bytes(patch)
     recipe = json.loads((REAL / "recipe.json").read_text())
     recipe["source"].update({"commit": commit, "preconditions": {"CMakeLists.txt": sha(original)}})
+    recipe.pop("source_transform", None)    # the transform needs a real vLLM tree; covered by test_transform_is_hash_pinned_and_applied_in_the_build
     recipe["patches"] = [{"file": "patches/0001.patch", "sha256": sha(patch), "targets": ["CMakeLists.txt"], "purpose": "t"}]
     recipe["build"]["argv"] = ["{python}", "-c", "import pathlib,sys; d=pathlib.Path(sys.argv[1]); d.mkdir(exist_ok=True); (d/'x-1-cp313-cp313-linux_x86_64.whl').write_bytes(b'w')", "{dist}"]
     (rec / "recipe.json").write_text(json.dumps(recipe))
@@ -271,3 +272,29 @@ def test_molab_host_needs_both_signals_and_the_job_ceiling_allows_a_wide_host(mo
     assert max(recipe["build"]["max_jobs_allowed"]) >= 20 and recipe["build"]["min_mem_available_mib"] == 700
     assert b.safe_jobs(20, 163000, tuple(recipe["build"]["max_jobs_allowed"])) == 20   # 20 effective CPUs and ~160 GiB: the CPU count is the limit
     assert b.safe_jobs(20, 30000, tuple(recipe["build"]["max_jobs_allowed"])) == 3     # a 30 GiB host with 20 CPUs is memory-bound, not CPU-bound
+
+
+def test_transform_is_hash_pinned_and_applied_in_the_build(fake, tmp_path, monkeypatch):
+    src, rec, recipe = fake
+    recipe["source_transform"] = json.loads((REAL / "recipe.json").read_text())["source_transform"]
+    (rec / "recipe.json").write_text(json.dumps(recipe))
+    assert b.verify_inputs(recipe, rec, src) == [] or all(not p.startswith("TRANSFORM") for p in b.verify_inputs(recipe, rec, src))
+    bad = json.loads(json.dumps(recipe)); bad["source_transform"]["script_sha256"] = "0" * 64
+    assert "TRANSFORM_HASH: scripts/triton_attn_transform.py" in b.verify_inputs(bad, rec, src)
+    import triton_attn_transform as tt
+    calls = []
+    monkeypatch.setattr(tt, "apply_in_place", lambda root: calls.append(root) or {"summary": {"removed_files": 1}})
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("ATALLA_APPROVED_BUILD_HOST", "github-hosted-ci")
+    work = tmp_path / "work"
+    assert b.main(["build", "--recipe", str(rec / "recipe.json"), "--source", str(src), "--work", str(work), "--max-jobs", "1", "--approve-host", "github-hosted-ci"]) == 0
+    assert calls == [src.resolve()]
+    record = json.loads((work / "build-record.json").read_text())
+    assert record["source_transform"]["summary"] == {"removed_files": 1} and (work / "triton-attn-transform-report.json").is_file()
+
+
+def test_real_recipe_is_triton_attention_only():
+    recipe = json.loads((REAL / "recipe.json").read_text())
+    assert recipe["recipe_revision"] >= 6 and recipe["source_transform"]["label"] == "triton-attn-only"
+    patch1 = (REAL / "patches/0001-atalla-optional-externals.patch").read_text()
+    assert "vllm_flash_attn.cmake" in patch1 and "if (NOT ATALLA_SM120_SKIP_EXTERNALS)" in patch1
