@@ -261,3 +261,13 @@ def test_build_writes_a_running_record_before_compiling_and_records_jobs_and_cca
     final = json.loads((work / "build-record.json").read_text())
     assert final["result"]["status"] == "BUILT" and final["result"]["max_jobs"] in (1, 2, 3, 4) and final["result"]["jobs_source"].startswith("auto(")
     assert final["ccache"]["enabled"] is True and "CMAKE_CUDA_COMPILER_LAUNCHER=ccache" in final["ccache"]["cmake_args"]
+
+
+def test_molab_host_needs_both_signals_and_the_job_ceiling_allows_a_wide_host(monkeypatch):
+    with pytest.raises(b.RecipeError):
+        b.require_approved_host("molab-gpu", {"ATALLA_APPROVED_BUILD_HOST": "molab-gpu"})
+    b.require_approved_host("molab-gpu", {"ATALLA_MOLAB_BUILD": "1", "ATALLA_APPROVED_BUILD_HOST": "molab-gpu"})
+    recipe = json.loads((REAL / "recipe.json").read_text())
+    assert max(recipe["build"]["max_jobs_allowed"]) >= 20 and recipe["build"]["min_mem_available_mib"] == 700
+    assert b.safe_jobs(20, 163000, tuple(recipe["build"]["max_jobs_allowed"])) == 20   # 20 effective CPUs and ~160 GiB: the CPU count is the limit
+    assert b.safe_jobs(20, 30000, tuple(recipe["build"]["max_jobs_allowed"])) == 3     # a 30 GiB host with 20 CPUs is memory-bound, not CPU-bound

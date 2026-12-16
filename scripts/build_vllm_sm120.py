@@ -4,7 +4,7 @@
 Subcommands
   plan    validate the recipe, the pinned source tree and the patch series, then write an immutable input manifest. Builds nothing.
   build   apply the patches and run the recorded compile command under a time limit and a memory watchdog. Refused unless the host is
-          explicitly approved (see APPROVED_HOSTS) - never runs on a founder machine or inside molab.
+          explicitly approved (see APPROVED_HOSTS) - never runs on a founder machine; molab only when ATALLA_MOLAB_BUILD=1 is set by the paired session.
 
 The driver uses only the standard library and the system interpreter that runs it. It never creates an environment, installs a package
 or changes anything outside --work. The compile command itself is whatever the recipe records (pip wheel --no-deps --no-build-isolation,
@@ -25,7 +25,8 @@ import sys
 import threading
 import time
 
-APPROVED_HOSTS = {"github-hosted-ci": ("GITHUB_ACTIONS", "true")}
+# molab-gpu: the founder's own paired molab notebook (2026-12-16 order), compiling in a separate build venv under /tmp that never touches the managed Python.
+APPROVED_HOSTS = {"github-hosted-ci": ("GITHUB_ACTIONS", "true"), "molab-gpu": ("ATALLA_MOLAB_BUILD", "1")}
 ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CUDA_HOME", "CCACHE_DIR")
 REQUIRED = ("source", "patches", "toolchain", "build", "expected_wheel", "closure")
 
