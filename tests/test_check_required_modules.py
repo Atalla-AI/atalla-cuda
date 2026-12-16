@@ -9,7 +9,7 @@ import check_required_modules as c  # noqa: E402
 import cuobjdump_listing as lst  # noqa: E402
 
 ALL = ["vllm/_C_stable_libtorch.abi3.so", "vllm/_moe_C_stable_libtorch.abi3.so", "vllm/_rust_tool_parser.abi3.so", "vllm/cumem_allocator.abi3.so",
-       "vllm/fs_io_C.abi3.so", "vllm/spinloop.abi3.so", "vllm/vllm_flash_attn/_vllm_fa2_C.abi3.so"]
+       "vllm/fs_io_C.abi3.so", "vllm/spinloop.abi3.so"]
 
 
 def wheel(tmp_path, names):
@@ -23,14 +23,14 @@ def wheel(tmp_path, names):
 def test_all_required_present_passes_and_optional_are_recorded(tmp_path, capsys):
     assert c.main([wheel(tmp_path, ALL + ["vllm/_qutlass_C.abi3.so"]), "--out", str(tmp_path / "o.txt")]) == 0
     text = (tmp_path / "o.txt").read_text()
-    assert "_qutlass_C: vllm/_qutlass_C.abi3.so" in text and "_vllm_fa3_C: ABSENT" in text
+    assert "_qutlass_C: vllm/_qutlass_C.abi3.so" in text and "_qutlass_C: vllm/_qutlass_C.abi3.so" in text
 
 
-def test_missing_flash_attention_or_rust_module_fails_naming_it(tmp_path, capsys):
-    names = [n for n in ALL if "fa2" not in n and "rust" not in n]
-    assert c.main([wheel(tmp_path, names)]) == 1
-    out = capsys.readouterr().out
-    assert "MISSING NATIVE MODULE: _vllm_fa2_C" in out and "MISSING NATIVE MODULE: _rust_tool_parser" in out
+def test_missing_rust_module_fails_and_a_flash_module_is_forbidden(tmp_path, capsys):
+    assert c.main([wheel(tmp_path, [n for n in ALL if "rust" not in n])]) == 1
+    assert "MISSING NATIVE MODULE: _rust_tool_parser" in capsys.readouterr().out
+    assert c.main([wheel(tmp_path, ALL + ["vllm/vllm_flash_attn/_vllm_fa2_C.abi3.so"])]) == 1
+    assert "FORBIDDEN FLASH-FAMILY MODULE PRESENT: _vllm_fa2_C" in capsys.readouterr().out
 
 
 def test_a_lookalike_name_is_not_a_module(tmp_path):

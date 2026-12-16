@@ -1,137 +1,146 @@
 {
- "schema": "atalla.vllm_build_recipe/1",
- "recipe_id": "atalla-vllm-sm120",
- "recipe_revision": 5,
- "status": "RECIPE_ONLY_NOT_DISPATCHED",
- "note": "Compile recipe for an isolated build host (GitHub-hosted CI). Never executed on a founder machine or inside molab. A wheel from this recipe is INFERENCE_NOT_RUN until a separately authorized GPU host runs it.",
- "source": {
-  "repository": "https://github.com/vllm-project/vllm",
-  "tag": "v0.25.1",
-  "commit": "752a3a504485790a2e8491cacbb35c137339ad34",
-  "license": "Apache-2.0",
-  "preconditions": {
-   "CMakeLists.txt": "867b64c328f6d4901f6b28596594351efdda1484cc36ae4b5711a9575d6012f6",
-   "requirements/common.txt": "ef5490222caa41c6841e194e93ce970e3045efca07a8a6da4a0e41ebf340c2ec",
-   "requirements/cuda.txt": "d49e2cf1c4a7cacd7afef7b7019af336ad260cf28379b778209446053ecbb449",
-   "setup.py": "731a9e7d0dc7de94f45150fd211bbfdab9043f9c5c96ed896d9d955c6661db4d"
-  }
- },
- "patches": [
-  {
-   "file": "patches/0001-atalla-optional-externals.patch",
-   "sha256": "82dc8f0e62c8595ad79c5cdb5adf775390a46a2ce54d7cd296127019ec58e4ec",
-   "targets": [
-    "CMakeLists.txt"
-   ],
-   "purpose": "Add option ATALLA_SM120_SKIP_EXTERNALS: skips DeepGEMM, FMHA-SM100 and FlashMLA (no SM120 path). vllm-flash-attn is KEPT (revision 4): vLLM's model code imports vllm.vllm_flash_attn unconditionally and its __init__ raises without _vllm_fa2_C/_vllm_fa3_C (run 49649289502: 'Model architectures [Qwen2ForCausalLM] failed to be inspected'). QuTLASS (SM120 SASS) is kept. PTX forward-compat entries in vLLM's own Marlin/MoE kernel lists are NOT removed.",
-   "verification": "git apply --check against the pinned file (CPU test); build effect UNVERIFIED until a build runs"
+  "schema": "atalla.vllm_build_recipe/1",
+  "recipe_id": "atalla-vllm-sm120",
+  "recipe_revision": 6,
+  "status": "RECIPE_ONLY_NOT_DISPATCHED",
+  "note": "Triton-attention-only vLLM 0.25.1 for Blackwell SM120 (founder order 2026-12-16): no FlashAttention, FlashInfer or FlashMLA code or binaries. Compile recipe for an isolated build host (GitHub-hosted CI) or the approved molab-gpu host. A wheel from this recipe is INFERENCE_NOT_RUN until a GPU host runs it.",
+  "source": {
+    "repository": "https://github.com/vllm-project/vllm",
+    "tag": "v0.25.1",
+    "commit": "752a3a504485790a2e8491cacbb35c137339ad34",
+    "license": "Apache-2.0",
+    "preconditions": {
+      "CMakeLists.txt": "867b64c328f6d4901f6b28596594351efdda1484cc36ae4b5711a9575d6012f6",
+      "requirements/common.txt": "ef5490222caa41c6841e194e93ce970e3045efca07a8a6da4a0e41ebf340c2ec",
+      "requirements/cuda.txt": "d49e2cf1c4a7cacd7afef7b7019af336ad260cf28379b778209446053ecbb449",
+      "setup.py": "731a9e7d0dc7de94f45150fd211bbfdab9043f9c5c96ed896d9d955c6661db4d"
+    }
   },
-  {
-   "file": "patches/0002-atalla-runtime-requirements.patch",
-   "sha256": "5ea9450d97cc0b7d6521752b7e2ae740bfa2224a7ecf20e37a186317754e15d2",
-   "targets": [
-    "requirements/common.txt",
-    "requirements/cuda.txt"
-   ],
-   "purpose": "Runtime dependency closure for the protected molab baseline. Ranges instead of exact pins for numba (>=0.65.0), apache-tvm-ffi (>=0.1.9), nvidia-cutlass-dsl[cu13] (>=4.4.2); setuptools upper bound removed (never imported by vllm); torchaudio, torchcodec, PyNvVideoCodec, flashinfer-python/-cubin, tilelang, nvtx, tokenspeed-mla, humming-kernels dropped (flashinfer 0.6.13 needs nvidia-cutlass-dsl>=4.5.0: a genuine conflict with the baseline). Every dropped package is imported lazily or behind a guard (static import-closure analysis, 1966 modules).",
-   "verification": "git apply --check on the pinned files; pip --dry-run of the resulting requirements against the recorded molab snapshot: 0 baseline packages changed, 47 added. UNVERIFIED on a built wheel and on the GPU: lazy features (n-gram speculative decoding with numba 0.68.0, CuTe kernels with cutlass-dsl 4.4.2) must be exercised through VllmEngine."
-  },
-  {
-   "file": "patches/0003-atalla-skip-external-targets.patch",
-   "sha256": "9713633f06b04074d92c290d845baf23fac809610bfbc73f2933c93a7d0ef9e9",
-   "targets": [
-    "setup.py"
-   ],
-   "purpose": "setup.py registers _flashmla*_C, _deep_gemm_C and fmha_sm100 only when ATALLA_SM120_SKIP_EXTERNALS is not 1 (run 49645597619: 'ninja: error: unknown target'). FA2/FA3/FA4-CuTe targets and _qutlass_C stay registered (revision 4).",
-   "verification": "git apply --check against the pinned setup.py; build effect UNVERIFIED until a build runs"
-  }
- ],
- "toolchain": {
-  "python": "3.13",
-  "python_abi": "cp313",
-  "cuda_image": "nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:0eee3094c71518ad31d011a594ae6ed6de72959ee07e318cb31cffe71690e90c",
-  "torch": "2.11.0",
-  "torch_index": "https://download.pytorch.org/whl/cu130",
-  "build_requires": [
-   "cmake>=3.26.1",
-   "ninja",
-   "packaging>=24.2",
-   "setuptools>=77.0.3,<81.0.0",
-   "setuptools-scm>=8.0",
-   "setuptools-rust>=1.9.0",
-   "wheel",
-   "jinja2"
-  ]
- },
- "build": {
-  "argv": [
-   "{python}",
-   "-m",
-   "pip",
-   "wheel",
-   "--no-deps",
-   "--no-build-isolation",
-   "-v",
-   "-w",
-   "{dist}",
-   "."
+  "patches": [
+    {
+      "file": "patches/0001-atalla-optional-externals.patch",
+      "sha256": "336a6d91d31fdd0525d8e03e52da109d3a92a882af21124f61d42e011ef38edc",
+      "targets": [
+        "CMakeLists.txt"
+      ],
+      "purpose": "Add option ATALLA_SM120_SKIP_EXTERNALS: skips DeepGEMM, FMHA-SM100, FlashMLA and vllm-flash-attn (Triton-attention-only build; revision 6 restores the skip-all form). QuTLASS (SM120 SASS) is kept. The Python imports of the removed Flash-family modules are rewritten by source_transform, which is why the revision-3 failure (Qwen2 could not be inspected) cannot recur.",
+      "verification": "git apply --check against the pinned file (CPU test); build effect UNVERIFIED until a build runs"
+    },
+    {
+      "file": "patches/0002-atalla-runtime-requirements.patch",
+      "sha256": "5ea9450d97cc0b7d6521752b7e2ae740bfa2224a7ecf20e37a186317754e15d2",
+      "targets": [
+        "requirements/common.txt",
+        "requirements/cuda.txt"
+      ],
+      "purpose": "Runtime dependency closure for the protected molab baseline. Ranges instead of exact pins for numba (>=0.65.0), apache-tvm-ffi (>=0.1.9), nvidia-cutlass-dsl[cu13] (>=4.4.2); setuptools upper bound removed (never imported by vllm); torchaudio, torchcodec, PyNvVideoCodec, flashinfer-python/-cubin, tilelang, nvtx, tokenspeed-mla, humming-kernels dropped (flashinfer 0.6.13 needs nvidia-cutlass-dsl>=4.5.0: a genuine conflict with the baseline). Every dropped package is imported lazily or behind a guard (static import-closure analysis, 1966 modules).",
+      "verification": "git apply --check on the pinned files; pip --dry-run of the resulting requirements against the recorded molab snapshot: 0 baseline packages changed, 47 added. UNVERIFIED on a built wheel and on the GPU: lazy features (n-gram speculative decoding with numba 0.68.0, CuTe kernels with cutlass-dsl 4.4.2) must be exercised through VllmEngine."
+    },
+    {
+      "file": "patches/0003-atalla-skip-external-targets.patch",
+      "sha256": "34115bb28a9e554650e8e553e6a3f48ac06f30973105307d3251d69a8069b1ae",
+      "targets": [
+        "setup.py"
+      ],
+      "purpose": "setup.py registers no flash-attn/FlashMLA/DeepGEMM/fmha_sm100 build targets when ATALLA_SM120_SKIP_EXTERNALS is 1 (run 49645597619: 'ninja: error: unknown target').",
+      "verification": "git apply --check against the pinned setup.py; build effect UNVERIFIED until a build runs"
+    }
   ],
-  "env": {
-   "VLLM_VERSION_OVERRIDE": "0.25.1+atalla.sm120.1",
-   "TORCH_CUDA_ARCH_LIST": "12.0",
-   "VLLM_TARGET_DEVICE": "cuda",
-   "CMAKE_ARGS": "-DATALLA_SM120_SKIP_EXTERNALS=ON",
-   "NVCC_THREADS": "1",
-   "ATALLA_SM120_SKIP_EXTERNALS": "1"
+  "toolchain": {
+    "python": "3.13",
+    "python_abi": "cp313",
+    "cuda_image": "nvidia/cuda:13.0.2-devel-ubuntu24.04@sha256:0eee3094c71518ad31d011a594ae6ed6de72959ee07e318cb31cffe71690e90c",
+    "torch": "2.11.0",
+    "torch_index": "https://download.pytorch.org/whl/cu130",
+    "build_requires": [
+      "cmake>=3.26.1",
+      "ninja",
+      "packaging>=24.2",
+      "setuptools>=77.0.3,<81.0.0",
+      "setuptools-scm>=8.0",
+      "setuptools-rust>=1.9.0",
+      "wheel",
+      "jinja2"
+    ]
   },
-  "max_jobs_default": 2,
-  "max_jobs_allowed": [
-   1,
-   2,
-   3,
-   4,
-   5,
-   6,
-   7,
-   8,
-   9,
-   10,
-   11,
-   12,
-   13,
-   14,
-   15,
-   16,
-   17,
-   18,
-   19,
-   20,
-   21,
-   22,
-   23,
-   24
+  "build": {
+    "argv": [
+      "{python}",
+      "-m",
+      "pip",
+      "wheel",
+      "--no-deps",
+      "--no-build-isolation",
+      "-v",
+      "-w",
+      "{dist}",
+      "."
+    ],
+    "env": {
+      "VLLM_VERSION_OVERRIDE": "0.25.1+atalla.sm120.1",
+      "TORCH_CUDA_ARCH_LIST": "12.0",
+      "VLLM_TARGET_DEVICE": "cuda",
+      "CMAKE_ARGS": "-DATALLA_SM120_SKIP_EXTERNALS=ON",
+      "NVCC_THREADS": "1",
+      "ATALLA_SM120_SKIP_EXTERNALS": "1"
+    },
+    "max_jobs_default": 2,
+    "max_jobs_allowed": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24
+    ],
+    "timeout_minutes": 330,
+    "min_mem_available_mib": 700,
+    "no_deps_scope": "build-only; the runtime dependency closure is judged separately and is BLOCKED_DEPENDENCY for the molab baseline"
+  },
+  "expected_wheel": {
+    "distribution": "vllm",
+    "version": "0.25.1+atalla.sm120.1",
+    "python_tag": "cp313",
+    "platform_tag": "linux_x86_64",
+    "note": "The distribution name stays vllm: a renamed distribution would break every Requires-Dist: vllm. Ownership collisions are refused at install time (exactly one dist-info, and no installed vllm)."
+  },
+  "closure": {
+    "profile": "inference-vllm-sm120",
+    "verdict": "RESOLVES_DRY_RUN_UNVERIFIED",
+    "conflicts_with_molab_baseline": [],
+    "action": "Install only through the guarded planner (plan, then install exactly the planned set). The wheel's Requires-Dist is re-audited against the live baseline after the build; the dry run does not replace that.",
+    "resolved_by": "patches/0002-atalla-runtime-requirements.patch"
+  },
+  "cross_checks_required_on_build_host": [
+    "cuobjdump --list-elf --list-ptx on every extension (the header parser is not authoritative)",
+    "scripts/audit_vllm_wheel.py --strict --expect-version <expected_wheel.version> --expect-python-tag cp313",
+    "second independent build host and scripts/qualify_native_sm120.py for any reproducibility claim"
   ],
-  "timeout_minutes": 330,
-  "min_mem_available_mib": 700,
-  "no_deps_scope": "build-only; the runtime dependency closure is judged separately and is BLOCKED_DEPENDENCY for the molab baseline"
- },
- "expected_wheel": {
-  "distribution": "vllm",
-  "version": "0.25.1+atalla.sm120.1",
-  "python_tag": "cp313",
-  "platform_tag": "linux_x86_64",
-  "note": "The distribution name stays vllm: a renamed distribution would break every Requires-Dist: vllm. Ownership collisions are refused at install time (exactly one dist-info, and no installed vllm)."
- },
- "closure": {
-  "profile": "inference-vllm-sm120",
-  "verdict": "RESOLVES_DRY_RUN_UNVERIFIED",
-  "conflicts_with_molab_baseline": [],
-  "action": "Install only through the guarded planner (plan, then install exactly the planned set). The wheel's Requires-Dist is re-audited against the live baseline after the build; the dry run does not replace that.",
-  "resolved_by": "patches/0002-atalla-runtime-requirements.patch"
- },
- "cross_checks_required_on_build_host": [
-  "cuobjdump --list-elf --list-ptx on every extension (the header parser is not authoritative)",
-  "scripts/audit_vllm_wheel.py --strict --expect-version <expected_wheel.version> --expect-python-tag cp313",
-  "second independent build host and scripts/qualify_native_sm120.py for any reproducibility claim"
- ]
+  "source_transform": {
+    "label": "triton-attn-only",
+    "script": "scripts/triton_attn_transform.py",
+    "script_sha256": "8da89f662b0b88454136025147e81d2f5ad7b155a9fd8c8fa62da24bc866429f",
+    "policy": "scripts/triton_attn_policy.py",
+    "policy_sha256": "413d2b8ba0768378b1a57f7674d026e20641887cc6380db8b05dfb8704c29f49",
+    "purpose": "Deterministic Flash-free transform applied to the patched vLLM tree before the compile (derived from the Stokastisk T4 transform): removes Flash-family modules, rewrites their unguarded imports to explicit placeholders, adds a runtime import guard and backend-registry guards. Every step asserts; an unexpected tree fails the build.",
+    "verification": "run on the pinned 0.25.1 tree in CPU tests (40 files removed, 62 import sites rewritten, 5 files patched); behaviour on the GPU UNVERIFIED until a built wheel runs"
+  }
 }

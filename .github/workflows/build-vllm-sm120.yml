@@ -1,4 +1,4 @@
-# Atalla-owned vLLM build for SM120, compile only. Started deliberately (workflow_dispatch); never on push or schedule.
+# Atalla-owned vLLM build for SM120 with the Triton attention backend only (no FlashAttention/FlashInfer/FlashMLA), compile only. Started deliberately (workflow_dispatch); never on push or schedule.
 # Free tier only: this repository is public, so the standard GitHub-hosted runner is not billed. One job, one runner, bounded timeout.
 # The runner has no GPU: the wheel stays INFERENCE_NOT_RUN. Nothing here is GPU or inference evidence, and the wheel is not published by this workflow.
 # The vLLM source is the exact commit below (tag v0.25.1); a different ref is refused so the build is attributable.
@@ -82,6 +82,7 @@ jobs:
           python3 -c "import json,os;p='wheel-audit.json';r=json.load(open(p)) if os.path.exists(p) else {};print(r.get('verdict','NO_AUDIT_RECORD'),(r.get('architecture_cuobjdump') or {}).get('verdict'),r.get('findings'))"
           # required modules are computed from the wheel's member list (a Python member check, not a shell pipeline that pipefail can break); a missing one fails the build
           /opt/build-env/bin/python scripts/check_required_modules.py build-out/dist/*.whl --out native-modules.txt
+          /opt/build-env/bin/python scripts/scan_flash_free.py build-out/dist/*.whl --out flash-free-scan.json
           [[ $AUDIT -eq 0 && $CUOBJ -eq 0 ]] || { echo "audit status $AUDIT, cuobjdump status $CUOBJ: see the uploaded records"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -92,6 +93,8 @@ jobs:
             build-out/build-record.json
             build-out/build-progress.json
             audit-status.txt
+            flash-free-scan.json
+            build-out/triton-attn-transform-report.json
             cuobjdump-status.json
             build-out/build-plan.json
             wheel-audit.json

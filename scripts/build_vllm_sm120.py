@@ -28,6 +28,7 @@ import time
 # molab-gpu: the founder's own paired molab notebook (2026-12-16 order), compiling in a separate build venv under /tmp that never touches the managed Python.
 APPROVED_HOSTS = {"github-hosted-ci": ("GITHUB_ACTIONS", "true"), "molab-gpu": ("ATALLA_MOLAB_BUILD", "1")}
 ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "CUDA_HOME", "CCACHE_DIR")
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 REQUIRED = ("source", "patches", "toolchain", "build", "expected_wheel", "closure")
 
 
@@ -90,6 +91,14 @@ def verify_inputs(recipe: dict, recipe_dir: pathlib.Path, source: pathlib.Path) 
             problems.append(f"PATCH_HASH: {patch['file']}")
         elif git(["apply", "--check", str(path)], source).returncode != 0:
             problems.append(f"PATCH_DOES_NOT_APPLY: {patch['file']}")
+    t = recipe.get("source_transform")
+    if t:
+        for key in ("script", "policy"):
+            f = SCRIPTS_DIR / pathlib.PurePosixPath(t[key]).name
+            if not f.is_file():
+                problems.append(f"TRANSFORM_MISSING: {t[key]}")
+            elif sha256_file(f) != t[f"{key}_sha256"]:
+                problems.append(f"TRANSFORM_HASH: {t[key]}")
     return problems
 
 
@@ -169,6 +178,7 @@ def make_plan(recipe: dict, recipe_dir: pathlib.Path, source: pathlib.Path, work
         "env_passthrough": list(ENV_PASSTHROUGH),
         "expected_wheel": recipe["expected_wheel"],
         "closure_verdict": recipe["closure"]["verdict"],
+        "source_transform": ({k: recipe["source_transform"][k] for k in ("label", "script", "script_sha256", "policy", "policy_sha256")} if recipe.get("source_transform") else None),
     }
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"schema": "atalla.vllm_build_plan/1", "plan_sha256": digest, "inputs": inputs, "host": host_facts(),
@@ -285,6 +295,14 @@ def do_build(args, recipe, recipe_dir) -> int:
         if applied.returncode != 0:
             print(applied.stderr, file=sys.stderr)
             return 2
+    transform_report = None
+    if recipe.get("source_transform"):
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import triton_attn_transform  # noqa: E402  (hash-verified in verify_inputs)
+        transform_report = triton_attn_transform.apply_in_place(source)   # raises on an unexpected tree: no half-transformed build
+        (work / "triton-attn-transform-report.json").write_text(json.dumps(transform_report, indent=1, sort_keys=True) + "\n")
+        plan["source_transform"] = {"label": recipe["source_transform"]["label"], "summary": transform_report["summary"],
+                                    "report_sha256": sha256_file(work / "triton-attn-transform-report.json")}
     env = build_env(recipe, args.max_jobs)
     if getattr(args, "ccache", False):
         env["CMAKE_ARGS"] = (env.get("CMAKE_ARGS", "") + " " + CCACHE_LAUNCHERS).strip()
