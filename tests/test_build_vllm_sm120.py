@@ -121,7 +121,7 @@ def test_plan_is_deterministic_and_executes_nothing(fake, tmp_path):
     assert b.make_plan(recipe, rec, src, tmp_path / "w", 1, "/usr/bin/python3.13")["plan_sha256"] != a["plan_sha256"]
     assert a["inputs"]["env"]["MAX_JOBS"] == "2" and "SECRET" not in json.dumps(a)
     with pytest.raises(b.RecipeError):
-        b.make_plan(recipe, rec, src, tmp_path / "w", 9, "p")
+        b.make_plan(recipe, rec, src, tmp_path / "w", 25, "p")
 
 
 def test_build_environment_is_an_allowlist(monkeypatch):
