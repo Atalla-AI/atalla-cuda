@@ -204,3 +204,60 @@ def test_mem_available_prefers_the_smaller_cgroup_headroom(tmp_path):
     (cg / "memory.max").write_text("max")
     assert b.mem_available_mib(str(tmp_path / "meminfo"), str(cg)) == 16384
     assert b.mem_available_mib(str(tmp_path / "none"), str(tmp_path / "none")) is None
+
+
+def test_effective_cpus_uses_affinity_and_cgroup_quota_not_nproc_all(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    cg = tmp_path / "cg"
+    cg.mkdir()
+    assert b.effective_cpus(str(cg)) == 8                      # no quota file: affinity
+    (cg / "cpu.max").write_text("max 100000\n")
+    assert b.effective_cpus(str(cg)) == 8
+    (cg / "cpu.max").write_text("300000 100000\n")
+    assert b.effective_cpus(str(cg)) == 3                      # quota of three CPUs beats an affinity of eight
+    (cg / "cpu.max").write_text("50000 100000\n")
+    assert b.effective_cpus(str(cg)) == 1                      # never below one
+
+
+@pytest.mark.parametrize("cpus,mem,expected", [
+    (4, 14882, 1),     # the measured runner: two jobs ran the 16 GB host down to ~400 MiB, so one is the demonstrated-safe count
+    (4, 40000, 4), (4, 24000, 3), (2, 40000, 2), (4, 500, 1),
+    (4, None, 1),      # unknown memory is never a licence to parallelise
+])
+def test_safe_jobs_is_bounded_by_cpus_and_memory(cpus, mem, expected):
+    assert b.safe_jobs(cpus, mem) == expected
+
+
+def test_progress_is_read_from_the_log_and_reported_at_most_once_per_interval(tmp_path):
+    log = tmp_path / "l.log"
+    log.write_bytes(b"noise\n[3/119] Building CUDA object a.cu.o\n[4/119] Building CUDA object b.cu.o\n")
+    assert b.read_progress(log) == {"steps_done": 4, "steps_total": 119, "last_action": "Building CUDA object b.cu.o"}
+    assert b.read_progress(tmp_path / "missing.log") is None
+    lines = []
+    code = "import time; print('[7/9] link x', flush=True); time.sleep(1.2)"
+    r = b.run_bounded([sys.executable, "-c", code], {}, tmp_path, tmp_path / "p.log", 30, 0, memory_reader=lambda: 9000, poll_s=0.1,
+                      progress_path=tmp_path / "prog.json", progress_every_s=0.3, emit=lambda text, flush=False: lines.append(text))
+    assert r["exit_code"] == 0 and 1 <= len(lines) <= 5
+    info = json.loads((tmp_path / "prog.json").read_text())
+    assert info["steps_done"] == 7 and info["steps_total"] == 9 and info["mem_available_mib"] == 9000
+
+
+def test_build_writes_a_running_record_before_compiling_and_records_jobs_and_ccache(fake, tmp_path, monkeypatch):
+    src, rec, recipe = fake
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("ATALLA_APPROVED_BUILD_HOST", "github-hosted-ci")
+    work = tmp_path / "work"
+    seen = {}
+    real = b.run_bounded
+
+    def spy(*a, **k):
+        seen["record"] = json.loads((work / "build-record.json").read_text())["result"]
+        return real(*a, **k)
+    monkeypatch.setattr(b, "run_bounded", spy)
+    code = b.main(["build", "--recipe", str(rec / "recipe.json"), "--source", str(src), "--work", str(work), "--max-jobs", "auto", "--ccache",
+                   "--approve-host", "github-hosted-ci"])
+    assert code == 0
+    assert seen["record"]["status"] == "RUNNING"
+    final = json.loads((work / "build-record.json").read_text())
+    assert final["result"]["status"] == "BUILT" and final["result"]["max_jobs"] in (1, 2, 3, 4) and final["result"]["jobs_source"].startswith("auto(")
+    assert final["ccache"]["enabled"] is True and "CMAKE_CUDA_COMPILER_LAUNCHER=ccache" in final["ccache"]["cmake_args"]

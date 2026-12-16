@@ -6,7 +6,8 @@ name: build-vllm-sm120
 on:
   workflow_dispatch:
     inputs:
-      max-jobs: {description: "Parallel compile jobs (the runner has about 4 vCPU and 16 GB RAM).", required: false, default: "2"}
+      max-jobs: {description: "Parallel compile jobs 1..4, or auto (effective CPUs and MemAvailable now; never nproc --all). 2 and 4 jobs were killed for low memory on this runner.", required: false, default: "auto"}
+      ccache: {description: "Route compilers through a size-bounded, keyed ccache restored from the Actions cache.", required: false, default: "true", type: choice, options: ["true", "false"]}
 permissions: {contents: read}
 concurrency: {group: build-vllm-sm120, cancel-in-progress: false}
 env:
@@ -22,7 +23,7 @@ jobs:
     steps:
       - name: Runner facts (recorded, not assumed)
         run: |
-          { echo "nproc=$(nproc)"; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
+          { echo "nproc=$(nproc)"; echo "nproc_all=$(nproc --all)"; echo "affinity=$(python3 -c 'import os;print(len(os.sched_getaffinity(0)))' 2>/dev/null || echo unknown)"; echo "cpu.max=$(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo none)"; echo "memory.max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo none)"; grep -E 'MemTotal|MemAvailable' /proc/meminfo; free -g | sed -n 2p; df -BG / | sed -n 2p; nvcc --version | tail -1; } | tee runner-facts.txt
           [[ "${{ github.event.repository.private }}" == "false" ]] || { echo "refusing: a private repository would be billed"; exit 3; }
       - run: apt-get update && apt-get install -y --no-install-recommends git cmake ninja-build ca-certificates ccache binutils unzip rustup curl software-properties-common gnupg && add-apt-repository -y ppa:deadsnakes/ppa && apt-get update && apt-get install -y --no-install-recommends python3.13 python3.13-dev python3.13-venv
       - name: "Rust toolchain pinned by vLLM (rust-toolchain.toml says 1.95; the distribution cargo is too old for resolver 3)"
@@ -43,15 +44,23 @@ jobs:
           /opt/build-env/bin/pip install --quiet "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cu130
           /opt/build-env/bin/pip install --quiet "cmake>=3.26.1" ninja "packaging>=24.2" "setuptools>=77.0.3,<81.0.0" "setuptools-scm>=8.0" "setuptools-rust>=1.9.0" wheel jinja2   # the [build-system] requires of the pinned commit (torch is already installed)
           /opt/build-env/bin/python -c "import torch;print(torch.__version__, torch.version.cuda)" | tee torch-facts.txt
+      - name: "Restore the compiler cache (keyed on recipe, source commit, toolchain image and arch; size-bounded)"
+        if: inputs.ccache == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/ccache
+          key: ccache-vllm-sm120-${{ hashFiles('recipes/vllm-sm120/**') }}-${{ env.VLLM_COMMIT }}-cuda13.0.2-sm120-r1
+          restore-keys: ccache-vllm-sm120-${{ hashFiles('recipes/vllm-sm120/**') }}-${{ env.VLLM_COMMIT }}-cuda13.0.2-sm120-
       - name: Plan, patch and compile for SM120 (recipe-driven, bounded; no GPU on this runner)
-        env: {ATALLA_APPROVED_BUILD_HOST: github-hosted-ci, MAX_JOBS_INPUT: "${{ inputs.max-jobs }}", TORCH_CUDA_ARCH_LIST: "12.0", CCACHE_DIR: /tmp/ccache}
+        env: {ATALLA_APPROVED_BUILD_HOST: github-hosted-ci, MAX_JOBS_INPUT: "${{ inputs.max-jobs }}", USE_CCACHE: "${{ inputs.ccache }}", TORCH_CUDA_ARCH_LIST: "12.0", CCACHE_DIR: /tmp/ccache, CCACHE_MAXSIZE: 4G, CCACHE_COMPILERCHECK: content}
         run: |
           set -o pipefail
-          [[ "$MAX_JOBS_INPUT" =~ ^[1-4]$ ]] || { echo "max-jobs must be 1..4"; exit 2; }
+          [[ "$MAX_JOBS_INPUT" =~ ^([1-4]|auto)$ ]] || { echo "max-jobs must be 1..4 or auto"; exit 2; }
+          CC_FLAG=(); [[ "$USE_CCACHE" == "true" ]] && { mkdir -p "$CCACHE_DIR"; ccache -z >/dev/null; CC_FLAG=(--ccache); }
           PY=/opt/build-env/bin/python
           $PY scripts/build_vllm_sm120.py plan --source vllm-src --work build-out --max-jobs "$MAX_JOBS_INPUT" | tee plan-summary.json
           # the driver applies recipes/vllm-sm120/patches, runs the recorded command under a timeout and a cgroup-aware memory watchdog, and records the result
-          $PY scripts/build_vllm_sm120.py build --source vllm-src --work build-out --max-jobs "$MAX_JOBS_INPUT" --approve-host github-hosted-ci
+          $PY scripts/build_vllm_sm120.py build --source vllm-src --work build-out --max-jobs "$MAX_JOBS_INPUT" "${CC_FLAG[@]}" --approve-host github-hosted-ci
       - name: Interpreter and wheel tags (recorded)
         if: success()
         run: |
@@ -64,15 +73,16 @@ jobs:
           /opt/build-env/bin/python scripts/inspect_wheel_archs.py build-out/dist/*.whl | tee wheel-archs.json
           # authoritative architecture evidence by NVIDIA's tool (the header parser is not authoritative); complete listing, no truncation
           mkdir -p so-extract && unzip -q -o build-out/dist/*.whl '*.so' -d so-extract
-          find so-extract -name '*.so' | sort | while read -r f; do echo "== ${f}"; { cuobjdump --list-elf "$f" 2>&1 || true; } | sed 's/^/  /'; { cuobjdump --list-ptx "$f" 2>&1 || true; } | sed 's/^/  /'; done > cuobjdump-archs.txt
+          CUOBJ=0; /opt/build-env/bin/python scripts/cuobjdump_listing.py so-extract --out cuobjdump-archs.txt --status-out cuobjdump-status.json || CUOBJ=$?
+          echo "cuobjdump inspection status: $CUOBJ" | tee -a audit-status.txt
           VERSION=$(/opt/build-env/bin/python -c "import json;print(json.load(open('recipes/vllm-sm120/recipe.json'))['expected_wheel']['version'])")
-          /opt/build-env/bin/python scripts/audit_vllm_wheel.py build-out/dist/*.whl --expect-name vllm --expect-version "$VERSION" --expect-python-tag cp313 --cuobjdump cuobjdump-archs.txt --out wheel-audit.json
-          python3 -c "import json;r=json.load(open('wheel-audit.json'));print(r['verdict'],r['architecture_cuobjdump']['verdict'],r['architecture_cuobjdump']['sass'],r['architecture_cuobjdump']['ptx'],r['findings'])"
-          unzip -l build-out/dist/*.whl | grep -E "_rust_tool_parser|cumem_allocator|fs_io_C|spinloop|_C_stable_libtorch|_moe_C_stable_libtorch" | tee native-modules.txt
-          # the six native modules the Atalla SDK requires must all be present (a missing one is a failed build, not a note)
-          for m in _C_stable_libtorch _moe_C_stable_libtorch _rust_tool_parser cumem_allocator fs_io_C spinloop; do
-            unzip -l build-out/dist/*.whl | grep -q "vllm/${m}.*\.so" || { echo "MISSING NATIVE MODULE: ${m}"; exit 1; }
-          done
+          # a rejected audit must still be reported, so its status is captured instead of aborting the step before the summary is written
+          AUDIT=0; /opt/build-env/bin/python scripts/audit_vllm_wheel.py build-out/dist/*.whl --expect-name vllm --expect-version "$VERSION" --expect-python-tag cp313 --cuobjdump cuobjdump-archs.txt --out wheel-audit.json || AUDIT=$?
+          echo "audit exit status: $AUDIT" | tee -a audit-status.txt
+          python3 -c "import json,os;p='wheel-audit.json';r=json.load(open(p)) if os.path.exists(p) else {};print(r.get('verdict','NO_AUDIT_RECORD'),(r.get('architecture_cuobjdump') or {}).get('verdict'),r.get('findings'))"
+          # required modules are computed from the wheel's member list (a Python member check, not a shell pipeline that pipefail can break); a missing one fails the build
+          /opt/build-env/bin/python scripts/check_required_modules.py build-out/dist/*.whl --out native-modules.txt
+          [[ $AUDIT -eq 0 && $CUOBJ -eq 0 ]] || { echo "audit status $AUDIT, cuobjdump status $CUOBJ: see the uploaded records"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -80,6 +90,9 @@ jobs:
           path: |
             build-out/dist/*.whl
             build-out/build-record.json
+            build-out/build-progress.json
+            audit-status.txt
+            cuobjdump-status.json
             build-out/build-plan.json
             wheel-audit.json
             cuobjdump-archs.txt
@@ -96,3 +109,7 @@ jobs:
             build-out/build.log
           retention-days: 7
           if-no-files-found: warn
+      - name: Compiler cache statistics (recorded)
+        if: always() && inputs.ccache == 'true'
+        continue-on-error: true
+        run: ccache -s | tee ccache-stats.txt

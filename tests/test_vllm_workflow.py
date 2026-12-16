@@ -59,5 +59,14 @@ def test_workflow_is_driven_by_the_recipe_and_agrees_with_it():
     assert recipe["toolchain"]["cuda_image"].split("@")[1] in TEXT and f'TORCH_VERSION: "{recipe["toolchain"]["torch"]}"' in TEXT
     assert "scripts/build_vllm_sm120.py build" in TEXT and "--approve-host github-hosted-ci" in TEXT
     assert "pip wheel" not in TEXT          # the compile command lives only in the recipe
-    assert "scripts/audit_vllm_wheel.py" in TEXT and "cuobjdump --list-elf" in TEXT and "SETUPTOOLS_SCM_PRETEND_VERSION" not in TEXT
+    assert "scripts/audit_vllm_wheel.py" in TEXT and "scripts/cuobjdump_listing.py" in TEXT and "scripts/check_required_modules.py" in TEXT and "SETUPTOOLS_SCM_PRETEND_VERSION" not in TEXT
     assert "INFERENCE_NOT_RUN" in TEXT
+
+
+def test_future_runs_use_measured_parallelism_a_keyed_bounded_cache_and_no_unzip_pipe_checks():
+    assert "nproc --all" in TEXT and "cpu.max" in TEXT and "memory.max" in TEXT   # recorded as facts
+    inputs = TRIGGERS["workflow_dispatch"]["inputs"]
+    assert inputs["max-jobs"]["default"] == "auto" and inputs["ccache"]["default"] == "true"
+    assert "CCACHE_MAXSIZE: 4G" in TEXT and "hashFiles('recipes/vllm-sm120/**')" in TEXT and "VLLM_COMMIT" in TEXT
+    assert "unzip -l" not in TEXT and "grep -q" not in TEXT          # pipefail-fragile checks are gone
+    assert "|| true" not in TEXT                                      # no inspection error is swallowed in the workflow itself

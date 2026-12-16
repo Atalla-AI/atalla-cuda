@@ -18,6 +18,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import signal
 import subprocess
 import sys
@@ -110,10 +111,36 @@ def mem_available_mib(meminfo="/proc/meminfo", cgroup="/sys/fs/cgroup") -> int |
     return min(values) if values else None
 
 
+PER_JOB_PEAK_MIB = 7168   # measured: with 14,882 MiB available, two jobs fell to 409 MiB (run 49665223259's predecessors), i.e. a heavy CUDA translation unit peaks near 7 GiB
+RESERVE_MIB = 1536        # headroom for the OS, ninja, ld and the rust build that runs next to nvcc
+
+
+def effective_cpus(cgroup="/sys/fs/cgroup") -> int:
+    """CPUs this process may actually use: scheduler affinity, reduced by a cgroup v2 cpu.max quota. Never os.cpu_count() / nproc --all."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    try:
+        quota, period = pathlib.Path(cgroup, "cpu.max").read_text().split()[:2]
+        if quota != "max":
+            n = min(n, max(1, int(int(quota) / int(period))))
+    except (OSError, ValueError):
+        pass
+    return max(1, n)
+
+
+def safe_jobs(cpus: int, mem_available: int | None, allowed=(1, 2, 3, 4), per_job=PER_JOB_PEAK_MIB, reserve=RESERVE_MIB) -> int:
+    """Largest allowed job count whose worst-case memory (per_job each, plus reserve) fits the memory available now; at least the smallest allowed.
+    Unknown memory is treated as the smallest allowed count: a guess is never a licence to parallelise."""
+    if mem_available is None:
+        return min(allowed)
+    by_memory = max(0, (mem_available - reserve) // per_job)
+    return max(min(allowed), min(max(allowed), cpus, by_memory))
+
+
 def host_facts() -> dict:
     return {"python": platform.python_version(), "implementation": platform.python_implementation(), "machine": platform.machine(),
             "system": platform.system(), "cpu_count": os.cpu_count(), "mem_available_mib": mem_available_mib(),
-            "affinity": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None}
+            "affinity": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+            "effective_cpus": effective_cpus(), "nproc_all": os.cpu_count()}
 
 
 def build_env(recipe: dict, max_jobs: int, base: dict | None = None) -> dict:
@@ -156,7 +183,27 @@ def require_approved_host(label: str | None, env: dict | None = None) -> None:
         raise RecipeError(f"refusing to build: {var}={want!r} and ATALLA_APPROVED_BUILD_HOST={label!r} are both required")
 
 
-def run_bounded(argv, env, cwd, log_path, timeout_s, min_mem_mib, memory_reader=mem_available_mib, poll_s=2.0) -> dict:
+NINJA_PROGRESS = re.compile(rb"\[(\d+)/(\d+)\]\s+(.{0,160})")
+
+
+def read_progress(log_path, tail_bytes=65536) -> dict | None:
+    """Last ninja step ``[done/total] action`` found in the tail of the log. A fact about the log, never an estimate of time left."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - tail_bytes))
+            data = f.read()
+    except OSError:
+        return None
+    found = NINJA_PROGRESS.findall(data)
+    if not found:
+        return None
+    done, total, action = found[-1]
+    return {"steps_done": int(done), "steps_total": int(total), "last_action": action.decode(errors="replace").strip()}
+
+
+def run_bounded(argv, env, cwd, log_path, timeout_s, min_mem_mib, memory_reader=mem_available_mib, poll_s=2.0, progress_path=None, progress_every_s=60.0,
+                emit=print) -> dict:
     """Run argv in its own process group; kill the whole group on timeout or when available memory drops below the floor."""
     start, reason, low = time.monotonic(), "EXIT", None
     stop = threading.Event()
@@ -171,10 +218,25 @@ def run_bounded(argv, env, cwd, log_path, timeout_s, min_mem_mib, memory_reader=
             except ProcessLookupError:
                 pass
 
+        last_report = [start]
+
+        def report(avail) -> None:
+            now = time.monotonic()
+            if progress_path is None or now - last_report[0] < progress_every_s:
+                return
+            last_report[0] = now
+            info = {"elapsed_s": round(now - start), "mem_available_mib": avail, "min_mem_available_mib": low, **(read_progress(log_path) or {"steps_done": None})}
+            try:
+                pathlib.Path(progress_path).write_text(json.dumps(info, sort_keys=True) + "\n")
+            except OSError:
+                pass
+            emit("progress " + json.dumps(info, sort_keys=True), flush=True)
+
         def watch() -> None:
             nonlocal low
             while not stop.wait(poll_s):
                 avail = memory_reader()
+                report(avail)
                 if avail is not None:
                     low = avail if low is None else min(low, avail)
                     if avail < min_mem_mib:
@@ -196,6 +258,17 @@ def run_bounded(argv, env, cwd, log_path, timeout_s, min_mem_mib, memory_reader=
             "log": str(log_path), "log_sha256": sha256_file(pathlib.Path(log_path))}
 
 
+CCACHE_LAUNCHERS = "-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache"
+
+
+def ccache_stats(env: dict) -> str | None:
+    try:
+        out = subprocess.run(["ccache", "-s"], env={**os.environ, **env}, capture_output=True, text=True, timeout=30)
+        return out.stdout.strip()[-2000:] or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def do_build(args, recipe, recipe_dir) -> int:
     require_approved_host(args.approve_host)
     source, work = pathlib.Path(args.source).resolve(), pathlib.Path(args.work).resolve()
@@ -212,10 +285,18 @@ def do_build(args, recipe, recipe_dir) -> int:
             print(applied.stderr, file=sys.stderr)
             return 2
     env = build_env(recipe, args.max_jobs)
+    if getattr(args, "ccache", False):
+        env["CMAKE_ARGS"] = (env.get("CMAKE_ARGS", "") + " " + CCACHE_LAUNCHERS).strip()
+        plan["ccache"] = {"enabled": True, "dir": env.get("CCACHE_DIR"), "cmake_args": CCACHE_LAUNCHERS}
+    # written before the compile starts, so a cancelled or killed run still leaves its plan, host facts and parallelism choice behind
+    plan["result"] = {"status": "RUNNING", "max_jobs": args.max_jobs, "jobs_source": getattr(args, "jobs_source", "explicit")}
+    (work / "build-record.json").write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
     result = run_bounded(plan["inputs"]["argv"], env, source, work / "build.log", recipe["build"]["timeout_minutes"] * 60,
-                         recipe["build"]["min_mem_available_mib"])
+                         recipe["build"]["min_mem_available_mib"], progress_path=work / "build-progress.json")
+    if plan.get("ccache"):
+        plan["ccache"]["stats"] = ccache_stats(env)
     wheels = sorted((work / "dist").glob("*.whl")) if (work / "dist").is_dir() else []
-    plan["result"] = {**result, "wheels": [{"name": w.name, "size": w.stat().st_size, "sha256": sha256_file(w)} for w in wheels]}
+    plan["result"] = {**result, "max_jobs": args.max_jobs, "jobs_source": getattr(args, "jobs_source", "explicit"), "wheels": [{"name": w.name, "size": w.stat().st_size, "sha256": sha256_file(w)} for w in wheels]}
     plan["result"]["status"] = "BUILT" if result["exit_code"] == 0 and len(wheels) == 1 else "FAILED"
     (work / "build-record.json").write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
     return 0 if plan["result"]["status"] == "BUILT" else 1
@@ -229,15 +310,23 @@ def main(argv=None) -> int:
         p.add_argument("--recipe", default=str(pathlib.Path(__file__).resolve().parent.parent / "recipes/vllm-sm120/recipe.json"))
         p.add_argument("--source", required=True, help="checkout of the pinned vLLM commit")
         p.add_argument("--work", required=True, help="output directory (log, dist/, records)")
-        p.add_argument("--max-jobs", type=int, default=None)
+        p.add_argument("--max-jobs", default=None, help="1..4, or 'auto' (effective CPUs and MemAvailable now; never nproc --all)")
         p.add_argument("--python", default=sys.executable)
         if name == "build":
+            p.add_argument("--ccache", action="store_true", help="route the C/C++/CUDA compilers through ccache (CCACHE_DIR must be set) and record its statistics")
             p.add_argument("--approve-host", help=f"one of {sorted(APPROVED_HOSTS)}; the matching environment must also be set")
     args = ap.parse_args(argv)
     recipe_path = pathlib.Path(args.recipe).resolve()
     try:
         recipe = load_recipe(recipe_path)
-        args.max_jobs = args.max_jobs or recipe["build"]["max_jobs_default"]
+        args.jobs_source = "explicit"
+        if args.max_jobs == "auto":
+            args.max_jobs = safe_jobs(effective_cpus(), mem_available_mib(), tuple(recipe["build"]["max_jobs_allowed"]))
+            args.jobs_source = f"auto(effective_cpus={effective_cpus()}, mem_available_mib={mem_available_mib()}, per_job_mib={PER_JOB_PEAK_MIB})"
+        elif args.max_jobs:
+            args.max_jobs = int(args.max_jobs)
+        else:
+            args.max_jobs, args.jobs_source = recipe["build"]["max_jobs_default"], "recipe-default"
         if args.cmd == "build":
             return do_build(args, recipe, recipe_path.parent)
         problems = verify_inputs(recipe, recipe_path.parent, pathlib.Path(args.source).resolve())
